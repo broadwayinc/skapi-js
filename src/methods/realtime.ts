@@ -737,6 +737,8 @@ export async function connectRealtime(cb: RealtimeCallback, delay = 50, reconnec
                     type,
                     message: data?.['#rtc'] || data?.['#message'] || data?.['#private'] || data?.['#notice'] || data?.['#error'] || null,
                     sender: data?.['#user_id'] || null,
+                    // set by the server from the sender's verified token, never by the sender
+                    sender_type: data?.['#sender_type'] || null,
                     sender_cid: !!data?.['#scid'] ? "cid:" + data['#scid'] : null,
                     sender_rid: data?.['#srid'] || null,
                     code: data?.['#code'] || null

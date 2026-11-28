@@ -131,6 +131,12 @@ export type WebSocketMessage = {
     meta?: Record<string, any>; // rtc:incoming: what the caller passed as `meta`
     sources?: string[]; // rtc:incoming: what the caller is sending, e.g. ['camera', 'microphone'] or ['screen']
     sender?: string; // user_id of the sender
+    /**
+     * Who sent it, set by the server from the sender's verified login, never by the sender:
+     * 'owner' (the project owner), 'admin' (access group 90 ~ 99) or 'user'.
+     * Set on 'message', 'private' and 'rtc:incoming'; null on notices and connection events.
+     */
+    sender_type?: 'owner' | 'admin' | 'user' | null;
     sender_cid?: string; // scid of the sender
     sender_rid?: string; // group of the sender
     code?: 'USER_LEFT' | 'USER_DISCONNECTED' | 'USER_JOINED' | null; // code for notice messeges
