@@ -8,8 +8,10 @@
  * server's scoped storage) is unaffected. Requests go straight to the Cognito user pool JSON API.
  *
  * Left out because Skapi does not use them: device tracking (off on every Skapi user pool),
- * USER_PASSWORD_AUTH and CUSTOM_AUTH (sign-in is SRP only), cookie storage, and advanced security
- * context data (not used; the AWS data collection script is not loaded).
+ * USER_PASSWORD_AUTH, CUSTOM_AUTH with SRP (password sign-in is SRP only; CUSTOM_AUTH is used
+ * without a password, by initiateAuth() and sendCustomChallengeAnswer(), for the OpenID sign-in
+ * proof), cookie storage, and advanced security context data (not used; the AWS data collection
+ * script is not loaded).
  */
 
 import { SrpHelper, hexToBigInt, cognitoTimestamp } from './srp';
@@ -582,6 +584,54 @@ export class CognitoUser {
                 }
                 return this.authenticateUserInternal(dataAuthenticate, callback);
             });
+        });
+    }
+
+    /**
+     * CUSTOM_AUTH sign-in without a password (no SRP_A, no SECRET_HASH). Only USERNAME plus any
+     * AuthParameters given is sent; Cognito answers with a CUSTOM_CHALLENGE (callback.customChallenge,
+     * answered with sendCustomChallengeAnswer()) or, rarely, with tokens.
+     */
+    initiateAuth(authDetails: AuthenticationDetails, callback: AuthCallbacks): void {
+        const authParameters: Record<string, string> = { ...authDetails.getAuthParameters() };
+        authParameters.USERNAME = this.username;
+
+        const clientMetadata = Object.keys(authDetails.getValidationData()).length !== 0
+            ? authDetails.getValidationData()
+            : authDetails.getClientMetadata();
+
+        const jsonReq = {
+            AuthFlow: 'CUSTOM_AUTH',
+            ClientId: this.pool.getClientId(),
+            AuthParameters: authParameters,
+            ClientMetadata: clientMetadata
+        };
+
+        this.client.request('InitiateAuth', jsonReq, (err, data) => {
+            if (err) {
+                return callback.onFailure(err);
+            }
+            return this.authenticateUserInternal(data, callback);
+        });
+    }
+
+    /** Answers the CUSTOM_CHALLENGE that initiateAuth() was given. The next step goes to the same callbacks. */
+    sendCustomChallengeAnswer(answerChallenge: string, callback: AuthCallbacks, clientMetadata?: Record<string, string>): void {
+        const jsonReq = {
+            ChallengeName: 'CUSTOM_CHALLENGE',
+            ChallengeResponses: {
+                USERNAME: this.username,
+                ANSWER: answerChallenge
+            },
+            ClientId: this.pool.getClientId(),
+            Session: this.Session,
+            ClientMetadata: clientMetadata
+        };
+        this.client.request('RespondToAuthChallenge', jsonReq, (err, data) => {
+            if (err) {
+                return callback.onFailure(err);
+            }
+            return this.authenticateUserInternal(data, callback);
         });
     }
 

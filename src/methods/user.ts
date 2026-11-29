@@ -580,7 +580,9 @@ export function authentication() {
         };
     };
 
-    const authenticateUser = (email: string, password: string, raw: boolean = false, is_openid: boolean = false): Promise<UserProfile> => {
+    // openIdProof: an OpenID sign-in by proof (openid-logger's openid_auth answer). `email` is then
+    // the full Cognito username, `password` is null, and Cognito CUSTOM_AUTH is used instead of SRP.
+    const authenticateUser = (email: string, password: string, raw: boolean = false, is_openid: boolean = false, openIdProof?: string): Promise<UserProfile> => {
         return new Promise((res, rej) => {
             this.__request_signup_confirmation = null;
             this.__disabledAccount = null;
@@ -652,7 +654,7 @@ export function authentication() {
                 };
             };
 
-            initUser.cognitoUser.authenticateUser(authenticationDetails, {
+            const passwordSignIn = {
                 ...mfaChallengeCallbacks(initUser.cognitoUser, async () => {
                     await getSession({ skipUserUpdateEventTrigger: true });
                     this.__disabledAccount = null;
@@ -782,7 +784,61 @@ export function authentication() {
 
                     return;
                 }
-            });
+            };
+
+            if (!openIdProof) {
+                initUser.cognitoUser.authenticateUser(authenticationDetails, passwordSignIn);
+                return;
+            }
+
+            // OpenID sign-in by proof: no password reaches the client. Cognito CUSTOM_AUTH asks one
+            // CUSTOM_CHALLENGE (type 'skapi_openid_proof'), answered with the short-lived proof that
+            // openid-logger gave. Cognito then answers with the tokens, or with a SOFTWARE_TOKEN_MFA
+            // challenge that is parked like the password sign-in's. The proof is short-lived (5 minutes):
+            // it is sent once and never kept. There is no password, so the encryption keyring is not touched
+            // (openIdLogin() takes the password path when encryption is on).
+            const openIdRefused = (err?: any) => new SkapiError('The OpenID sign-in could not be completed. Please try again.', { code: 'INVALID_REQUEST', cause: err });
+            const finishOpenId = async () => {
+                await getSession({ skipUserUpdateEventTrigger: true });
+                this.__disabledAccount = null;
+                this.__request_signup_confirmation = null;
+                runSignInListeners();
+                return this.user;
+            };
+            let proofSent = false;
+            const openIdSignIn = {
+                ...mfaChallengeCallbacks(initUser.cognitoUser, finishOpenId),
+                customChallenge: (challengeParameters: any) => {
+                    // A second challenge, or one of another kind, is not answered with the proof.
+                    if (proofSent || (challengeParameters?.type !== undefined && challengeParameters.type !== 'skapi_openid_proof')) {
+                        rej(openIdRefused());
+                        return;
+                    }
+                    proofSent = true;
+                    initUser.cognitoUser.sendCustomChallengeAnswer(openIdProof, openIdSignIn);
+                },
+                // There is no password here to finish a NEW_PASSWORD_REQUIRED challenge with, so the
+                // sign-in is refused (the password path finishes it for admin created accounts).
+                newPasswordRequired: () => {
+                    rej(openIdRefused());
+                },
+                onSuccess: () => {
+                    finishOpenId().then(res, sessionFailed);
+                },
+                onFailure: (err: any) => {
+                    let code = cognitoErrorParser(err).code;
+                    let cognitoMessage = typeof err?.message === 'string' ? err.message : '';
+                    // A refused or expired proof. Never INCORRECT_USERNAME_OR_PASSWORD: there is no
+                    // password, and the app can only start the OpenID sign-in again.
+                    if ((code === 'NotAuthorizedException' && !cognitoMessage.includes('User is disabled.')) || code === 'UserNotFoundException') {
+                        rej(openIdRefused(err));
+                        return;
+                    }
+                    // Disabled account, signup confirmation, PreAuthentication refusals, too many requests.
+                    passwordSignIn.onFailure(err);
+                }
+            };
+            initUser.cognitoUser.initiateAuth(new AuthenticationDetails({ Username: username }), openIdSignIn);
         });
     };
 
@@ -876,6 +932,17 @@ export async function getProfile(options?: { refreshToken: boolean; }): Promise<
     }
 }
 
+/**
+ * OpenID sign-in. No password reaches the app: the backend checks the provider's token and the
+ * account and answers with a short-lived sign-in proof (5 minutes, one account); the SDK answers
+ * Cognito's CUSTOM_AUTH challenge with that proof, and Cognito issues the tokens to the app.
+ * With record encryption on (the encryption keyring needs the password), and for an account with
+ * an authenticator app (Cognito asks for the code only in a password sign-in: MFA_REQUIRED, then
+ * verifyMFA()), the backend keeps the previous sign-in: it gives the account's password to the SDK
+ * and the SDK signs in with it. Older backends answer the same way. An account with both a password
+ * of its own and an authenticator app is refused by the backend with INVALID_REQUEST.
+ * Rejects with ACCOUNT_EXISTS when the account already exists and merge was not asked.
+ */
 export async function openIdLogin(params: {
     token: string;
     id: string;
@@ -884,7 +951,11 @@ export async function openIdLogin(params: {
      * ID (its username, or the e-mail it was created with when it has none) is
      * this OpenID account's login ID. `true` merges; an array of OpenID attribute
      * names also copies those attributes to the account. Merging replaces the
-     * account's password.
+     * account's password and signs the account out on every device. When the
+     * account's e-mail is not the e-mail the OpenID provider shares, the account's
+     * e-mail stops counting as verified (the user can verify it again once signed
+     * in). After a merge the user can give the account a password of their own
+     * with a password reset (forgotPassword(), then resetPassword()).
      *
      * Never merges through an e-mail login alias: when this OpenID account's login
      * ID reaches an account only through its e-mail login (an account created with
@@ -936,8 +1007,24 @@ export async function openIdLogin(params: {
     if ((params as any).template?.welcome) {
         payload.template_welcome = (params as any).template.welcome;
     }
+    // Asks for a sign-in proof instead of the account's password. Not with record encryption on:
+    // an OpenID user's encryption keyring is wrapped under that password, so the password path
+    // below must run for the keyring to unlock.
+    if (!encState.call(this)) {
+        payload.custom_auth = true;
+    }
 
+    // ACCOUNT_EXISTS (the account exists and merge was not asked) comes back as the server's error.
     let oplog = await request.bind(this)("openid-logger", payload);
+
+    if (oplog?.openid_auth) {
+        // { username: full Cognito username, proof }: signed in with Cognito CUSTOM_AUTH. The proof
+        // lives 5 minutes, so it is used now and not kept anywhere.
+        let { username, proof } = oplog.openid_auth;
+        return { userProfile: await authentication.bind(this)().authenticateUser(username, null, true, true, proof), openid: oplog.openid };
+    }
+
+    // Older backends, and accounts the server keeps on the password path: "<suffix>#<password>".
     let logger = oplog.logger.split('#');
     let username = this.service + '-' + logger[0];
     let password = logger[1];

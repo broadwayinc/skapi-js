@@ -1359,6 +1359,31 @@ export default class Skapi {
 
 	/**
 	 * Completes OpenID login and optionally merges the OpenID identity with an existing account.
+	 *
+	 * No password reaches the app: the backend checks the provider's token and the account, and
+	 * answers with a short-lived sign-in proof (valid 5 minutes, for that one account). The SDK
+	 * answers Cognito's custom authentication challenge with it and Cognito issues the tokens to
+	 * the app.
+	 *
+	 * The previous sign-in (the backend gives the account's password to the SDK, which signs in
+	 * with it) is kept in two cases. When this SDK instance has record encryption enabled (the
+	 * encryption keyring of an OpenID user is unlocked with that password); and when the account
+	 * has an authenticator app (Cognito asks for the code only in that sign-in: the promise
+	 * rejects with MFA_REQUIRED and verifyMFA() finishes it). An account with both a password of
+	 * its own and an authenticator app cannot sign in with OpenID: the promise rejects with
+	 * INVALID_REQUEST "This account signs in with its password and an authenticator app code.
+	 * Sign in with the password."
+	 *
+	 * An OpenID user may also set a password of their own with a password reset (forgotPassword(),
+	 * then resetPassword(); the code goes to the account's verified e-mail) and keep signing in
+	 * with OpenID. Apps on SDK 2.7.0 and older cannot sign in with OpenID on such an account: they
+	 * get INVALID_REQUEST asking to update the app to the latest Skapi SDK.
+	 *
+	 * Rejects with ACCOUNT_EXISTS ("The account already exists.") when the account already exists
+	 * and `merge` was not given: ask the user, then call again with `merge`. A refused or expired
+	 * sign-in proof rejects with INVALID_REQUEST "The OpenID sign-in could not be completed.
+	 * Please try again.": start the OpenID sign-in again. Blocked, disabled and unconfirmed
+	 * accounts are refused as with login().
 	 * @param params Request parameters.
 	 * @returns A promise that resolves to Promise<{ userProfile: UserProfile; openid: { [attribute: string]: string } }>.
 	 */
@@ -1371,7 +1396,11 @@ export default class Skapi {
 		 * ID (its username, or the e-mail it was created with when it has none) is
 		 * this OpenID account's login ID. `true` merges; an array of OpenID attribute
 		 * names also copies those attributes to the account. Merging replaces the
-		 * account's password.
+		 * account's password and signs the account out on every device. When the
+		 * account's e-mail is not the e-mail the OpenID provider shares, the account's
+		 * e-mail stops counting as verified (the user can verify it again once signed
+		 * in). After a merge the user can give the account a password of their own
+		 * with a password reset (forgotPassword(), then resetPassword()).
 		 *
 		 * Never merges through an e-mail login alias. openIdLogin() fails with EXISTS,
 		 * with or without merge, when this OpenID account's login ID is the verified

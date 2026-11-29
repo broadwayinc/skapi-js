@@ -856,7 +856,14 @@ async function requestCoreOnce(
                     fetched: await promise
                 });
                 forget(promise);
-                this.log('request:end', result);
+                // openid-logger answers with a sign-in proof or the account's password: hidden from the logs.
+                if (url === 'openid-logger' && result && typeof result === 'object') {
+                    let shown: any = { ...result };
+                    if (shown.openid_auth) shown.openid_auth = { ...shown.openid_auth, proof: '***' };
+                    if (shown.logger) shown.logger = '***';
+                    this.log('request:end', shown);
+                }
+                else this.log('request:end', result);
                 res(result);
                 return result;
             }
