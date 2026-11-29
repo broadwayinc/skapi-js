@@ -457,7 +457,37 @@ function pendingShare(promise: Promise<any>): PendingShare {
     return share;
 }
 
+/**
+ * The server answers TOKEN_OUTDATED when the user's access changed after their token was
+ * issued (an admin lowered their access group): the token still claims the old one. The
+ * token is refreshed, which brings the present access group, and the request goes once more.
+ */
 async function requestCore(
+    url: string,
+    data: Form<any>,
+    options: RequestOptions | undefined,
+    _etc: { ignoreService: boolean } | undefined,
+    ctl: RequestControl | null,
+): Promise<any> {
+    try {
+        return await requestCoreOnce.call(this, url, data, options, _etc, ctl);
+    }
+    catch (err: any) {
+        const sentToken = !!options?.auth || options?.tokenHeaders?.idToken === true;
+        if (err?.code !== 'TOKEN_OUTDATED' || !sentToken || !this.session || ctl?.aborted) {
+            throw err;
+        }
+        try {
+            await getJwtToken.call(this, { force: true });
+        }
+        catch (refreshErr) {
+            throw markTokenFailure(refreshErr);
+        }
+        return requestCoreOnce.call(this, url, data, options, _etc, ctl);
+    }
+}
+
+async function requestCoreOnce(
     url: string,
     data: Form<any>,
     options: RequestOptions | undefined,
