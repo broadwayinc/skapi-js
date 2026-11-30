@@ -309,6 +309,12 @@ const tokenRefreshInFlight = new WeakMap<object, Promise<any>>();
 // refresh still running when the user logged out cannot sign them back in.
 const sessionEpoch = new WeakMap<object, number>();
 
+// The Cognito username of each instance's sign-in when it was made with openIdLogin(), whose
+// password the backend gives to the SDK and the app never sees. verifyCurrentPassword() does not
+// check an app-given password for that sign-in (see there). Set when that sign-in succeeds, removed
+// by any other sign-in and by sign-out.
+const openIdSignInUser = new WeakMap<object, string>();
+
 // How long a request waits for a token refresh (2.7.0). The refresh is a plain fetch to the
 // sign-in service, and a connection that stalls after a sleep instead of failing never
 // settles: every request of the page then waited on it, outside any request timeout. Past
@@ -602,6 +608,13 @@ export function authentication() {
             // An error one of them throws is the app's own: it is reported on the console, and
             // login() and verifyMFA() still settle with the user instead of hanging or failing.
             const runSignInListeners = () => {
+                // Every successful sign-in comes through here, so it is where the sign-in's kind is noted.
+                if (is_openid) {
+                    openIdSignInUser.set(this, username);
+                }
+                else {
+                    openIdSignInUser.delete(this);
+                }
                 try {
                     this._runOnLoginListeners(this.user);
                 } catch (err) {
@@ -1103,6 +1116,8 @@ export async function loginWithToken(params: {
     // The readers that prefer bearerToken (realtime, getFile, token headers) send this token,
     // not one left by an earlier sign-in. A refresh later replaces it with the adopted session's.
     this.bearerToken = params.idToken;
+    // Not an openIdLogin() sign-in: verifyCurrentPassword() checks the password the app gives.
+    openIdSignInUser.delete(this);
     // Parse user attributes from the token payload
     this.__user = parseUserAttributes(idTokenPayload);
 
@@ -1419,6 +1434,7 @@ export async function _out(global: boolean = false) {
     }
     // A refresh still running from before this point is not adopted (see sessionEpoch).
     sessionEpoch.set(this, (sessionEpoch.get(this) || 0) + 1);
+    openIdSignInUser.delete(this);
 
     // The Cognito user goes with its session: calls that check it (verifyEmail()) refuse
     // instead of reaching a user that is signed out.
@@ -2071,6 +2087,84 @@ export async function forgotPassword(
     });
 }
 
+/**
+ * Checks with Cognito that `password` is the signed-in account's current password, by an SRP
+ * sign-in (InitiateAuth USER_SRP_AUTH, then PASSWORD_VERIFIER) for the account's own username.
+ * Used by unlockEncryptionWithRecoveryCode() before it re-wraps the keyring under that password.
+ *
+ * The sign-in runs on a throwaway Cognito user with its own in-memory storage: the current
+ * session, its stored tokens and the login and user-update listeners are not touched, and any
+ * tokens Cognito answers with are dropped. Tokens, or any next step Cognito asks for after the
+ * password step (an MFA code, MFA setup, a new password), mean the password is right.
+ *
+ * Resolves false without asking Cognito when the session was signed in with openIdLogin(): the
+ * backend gave that password to the SDK and the app never saw it, so the app has no password of
+ * that account to give here and the call works as it did before this check.
+ */
+export function verifyCurrentPassword(password: string): Promise<boolean> {
+    // The username of the current sign-in only: the session's id token, or the token loginWithToken()
+    // stored when it was given no session. cognitoUser can still hold an earlier sign-in's user.
+    let username = this.session?.getIdToken?.()?.payload?.['cognito:username'];
+    if (!username && this.bearerToken) {
+        try {
+            username = getUserFromToken(this.bearerToken)?.['cognito:username'];
+        } catch (e) { }
+    }
+    if (!this.user?.user_id || !username) {
+        return Promise.reject(new SkapiError('User login is required.', { code: 'INVALID_REQUEST' }));
+    }
+    if (openIdSignInUser.get(this) === username) {
+        return Promise.resolve(false);
+    }
+
+    let data: Record<string, any> = {};
+    let throwaway = new CognitoUser({
+        Username: username,
+        Pool: this.userPool,
+        Storage: {
+            getItem: (k: string) => data[k],
+            setItem: (k: string, v: any) => { data[k] = v; },
+            removeItem: (k: string) => { delete data[k]; }
+        }
+    });
+
+    return new Promise((res, rej) => {
+        let correct = () => {
+            data = {};
+            throwaway.signInUserSession = null;
+            throwaway.Session = null;
+            res(true);
+        };
+        throwaway.authenticateUser(new AuthenticationDetails({ Username: username, Password: password }), {
+            onSuccess: correct,
+            totpRequired: correct,
+            mfaRequired: correct,
+            selectMFAType: correct,
+            mfaSetup: correct,
+            newPasswordRequired: correct,
+            // Not a step that follows a correct password: refused as the other SDKs refuse it.
+            customChallenge: () => {
+                data = {};
+                throwaway.Session = null;
+                rej(new SkapiError('The password could not be checked: unexpected sign-in step CUSTOM_CHALLENGE.', { code: 'UnexpectedChallenge' }));
+            },
+            onFailure: (err: any) => {
+                let { parsed, code } = cognitoErrorParser(err);
+                let cognitoMessage = typeof err?.message === 'string' ? err.message : '';
+                if (code === 'NotAuthorizedException' && !cognitoMessage.includes('User is disabled.')) {
+                    rej(new SkapiError("The password is not this account's current password.", { code: 'INCORRECT_USERNAME_OR_PASSWORD', cause: err }));
+                }
+                else if (code === 'TooManyRequestsException' || code === 'LimitExceededException') {
+                    rej(new SkapiError('Too many attempts. Please try again later.', { code: 'REQUEST_EXCEED', cause: err }));
+                }
+                else {
+                    rej(parsed);
+                }
+            }
+        });
+    });
+}
+
 export async function changePassword(params: {
     new_password: string;
     current_password: string;
@@ -2106,8 +2200,9 @@ export async function changePassword(params: {
     // changes it. Order is load-bearing: the keyring must never be left holding
     // only a wrap under a password that no longer exists. Both wraps are valid
     // in between, and unlock tries each in turn, so a crash here is survivable.
+    let staleWraps: string[] = [];
     if (encState.call(this)) {
-        await rewrapForPasswordChange.bind(this)(p.current_password, p.new_password);
+        staleWraps = await rewrapForPasswordChange.bind(this)(p.current_password, p.new_password);
     }
 
     return new Promise((res, rej) => {
@@ -2136,7 +2231,7 @@ export async function changePassword(params: {
                 // effort: a failure leaves a stale wrap that can still be
                 // opened only by someone who already knows the old password.
                 if (encState.call(this)) {
-                    pruneKeyringWraps.bind(this)().catch(e => this.log('encryption:prune:failed', e));
+                    pruneKeyringWraps.bind(this)(staleWraps).catch(e => this.log('encryption:prune:failed', e));
                 }
 
                 res('SUCCESS: Password has been changed.');

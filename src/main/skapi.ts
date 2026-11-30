@@ -3079,6 +3079,9 @@ export default class Skapi {
 	 * that new password. Needed once: every later login with the new password
 	 * unlocks normally. The used code stops working and a new one is returned in
 	 * `encryptionRecoveryCode`: show it to the user to save.
+	 *
+	 * `password` is checked first: when it is not the account's current password the
+	 * call rejects with INCORRECT_USERNAME_OR_PASSWORD and nothing changes.
 	 * @param params `code`: the saved encryption recovery code. `password`: the new password.
 	 * @returns A promise that resolves to Promise<{ status, repaired, encryptionRecoveryCode }>.
 	 */

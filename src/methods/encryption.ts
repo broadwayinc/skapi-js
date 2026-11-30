@@ -28,6 +28,7 @@ import { encodeUtf8, decodeUtf8 } from '../utils/utils';
 // Only for readStoredEnvelope, and only called at run time, never while the modules load.
 import { request } from '../utils/network';
 import { normalizeRecord } from './database';
+import { verifyCurrentPassword } from './user';
 import { recordIdOrUniqueId } from './param_restrictions';
 import {
     ENC_V,
@@ -1381,6 +1382,78 @@ async function readKeyring(this: any, s: EncState): Promise<any | null> {
     return list[0];
 }
 
+/** A keyring wrap's identity: its id, or its ciphertext for a wrap written without an id. */
+function wrapKey(w: any): string {
+    return (w && (w.id || w.ct)) || '';
+}
+
+/**
+ * Write a change to the keyring. `base` is the keyring data this writer read and
+ * `next` is that data with its change made.
+ *
+ * Another device can write the keyring between that read and this write (a
+ * password change, a recovery unlock, a new recovery code). Writing `next` as it
+ * is would erase what that device added. So the latest keyring is read again
+ * right before the write, and only THIS writer's change is applied to it: the
+ * wraps it added and removed (by wrap id) and the other fields it changed. A
+ * wrap another writer added since stays, and a wrap this writer removed is never
+ * written back. The record API has no conditional write to do this with. With
+ * one writer the result is exactly `next`.
+ */
+async function writeKeyringChange(this: any, record_id: string, base: any, next: any): Promise<void> {
+    let baseWraps: any[] = base?.wraps || [];
+    let nextWraps: any[] = next?.wraps || [];
+    let baseKeys = new Set(baseWraps.map(wrapKey));
+    let nextKeys = new Set(nextWraps.map(wrapKey));
+    let added = nextWraps.filter((w: any) => !baseKeys.has(wrapKey(w)));
+    let removed = new Set(baseWraps.map(wrapKey).filter((k: string) => !nextKeys.has(k)));
+
+    let res = await this.getRecords({ record_id }, { limit: 1 });
+    let latest = res?.list?.[0]?.data || base;
+
+    let merged = Object.assign({}, latest);
+    let fields = new Set(Object.keys(base || {}).concat(Object.keys(next || {})));
+    for (let k of fields) {
+        if (k === 'wraps' || k === 'updated') {
+            continue;
+        }
+        if (JSON.stringify(base?.[k]) !== JSON.stringify(next?.[k])) {
+            if (next && Object.prototype.hasOwnProperty.call(next, k)) {
+                merged[k] = next[k];
+            }
+            else {
+                delete merged[k];
+            }
+        }
+    }
+
+    let wraps = (latest.wraps || []).filter((w: any) => !removed.has(wrapKey(w)));
+    let have = new Set(wraps.map(wrapKey));
+    for (let w of added) {
+        if (!have.has(wrapKey(w))) {
+            wraps.push(w);
+        }
+    }
+    merged.wraps = wraps;
+    merged.updated = next?.updated || Date.now();
+
+    await this.postRecord(merged, { record_id });
+}
+
+/**
+ * Wait for the device-store unlock that startDeviceUnlock() started, so a call
+ * made right after the page loads does not find the session locked while that
+ * unlock is still running. Never called from inside that unlock.
+ */
+async function awaitDeviceUnlock(s: EncState): Promise<void> {
+    if (s.ready) {
+        try {
+            await s.ready;
+        }
+        catch (err) { }
+    }
+}
+
 /**
  * Create this user's keyring. Runs once per user per project, at the first
  * login after the feature is enabled.
@@ -1795,16 +1868,6 @@ export async function ensureKeyring(this: any, password: string, opt?: { create?
         return;
     }
 
-    // An OpenID session's "password" is minted by the skapi backend
-    // (openIdLogin reads it out of an openid-logger response), so deriving a
-    // key from it gives zero confidentiality against the provider. Refuse
-    // rather than pretend.
-    if (this.user?.is_openid) {
-        s.status = 'locked';
-        s.reason = 'OPENID_UNSUPPORTED';
-        return;
-    }
-
     s.scope = scopeOf.call(this);
     let gen = s.gen;
 
@@ -1882,11 +1945,13 @@ export async function lockEncryption(this: any, params?: { forgetDevice?: boolea
  * wrap. Reversing it would strand the keyring on a password that no longer
  * exists.
  */
-export async function rewrapForPasswordChange(this: any, currentPassword: string, newPassword: string): Promise<void> {
+export async function rewrapForPasswordChange(this: any, currentPassword: string, newPassword: string): Promise<string[]> {
     let s = encState.call(this);
     if (!s) {
-        return;
+        return [];
     }
+    // Right after a page load the device-store unlock may still be running.
+    await awaitDeviceUnlock(s);
     if (s.status !== 'unlocked' || !s.mk) {
         // Silently skipping here was the worst bug in this file: the Cognito
         // password would change while the keyring still held only a wrap under
@@ -1945,14 +2010,22 @@ export async function rewrapForPasswordChange(this: any, currentPassword: string
         created: now
     }]);
 
-    await this.postRecord(
-        Object.assign({}, data, { wraps: nextWraps, updated: now }),
-        { record_id: s.keyringRecordId }
+    await writeKeyringChange.call(this, s.keyringRecordId, data,
+        Object.assign({}, data, { wraps: nextWraps, updated: now })
     );
+
+    // The password wraps that were there before this one: pruneKeyringWraps()
+    // removes exactly these once Cognito has the new password.
+    return wraps.map(wrapKey);
 }
 
-/** Drop every wrap but the newest password wrap. Run after the password changed. */
-export async function pruneKeyringWraps(this: any): Promise<void> {
+/**
+ * Drop the old password wraps after the password changed. `stale` is what
+ * rewrapForPasswordChange() returned: only those wraps are removed, so a wrap
+ * another device added meanwhile stays. Without it, every password wrap but the
+ * newest is dropped.
+ */
+export async function pruneKeyringWraps(this: any, stale?: string[]): Promise<void> {
     let s = encState.call(this);
     if (!s || s.status !== 'unlocked' || !s.keyringRecordId) {
         return;
@@ -1963,14 +2036,28 @@ export async function pruneKeyringWraps(this: any): Promise<void> {
         return;
     }
     let data = keyring.data;
-    let pw = (data.wraps || []).filter((w: any) => w.p === 'password').sort((a: any, b: any) => (b.created || 0) - (a.created || 0));
-    let other = (data.wraps || []).filter((w: any) => w.p !== 'password');
-    if (pw.length <= 1) {
+    let wraps: any[] = data.wraps || [];
+    let next: any[];
+    if (Array.isArray(stale)) {
+        let drop = new Set(stale);
+        next = wraps.filter((w: any) => w.p !== 'password' || !drop.has(wrapKey(w)));
+        // Never leave the keyring with no password wrap at all.
+        if (!next.some((w: any) => w.p === 'password')) {
+            return;
+        }
+    }
+    else {
+        let pw = wraps.filter((w: any) => w.p === 'password').sort((a: any, b: any) => (b.created || 0) - (a.created || 0));
+        next = [pw[0]].concat(wraps.filter((w: any) => w.p !== 'password'));
+        if (pw.length <= 1) {
+            return;
+        }
+    }
+    if (next.length === wraps.length) {
         return;
     }
-    await this.postRecord(
-        Object.assign({}, data, { wraps: [pw[0]].concat(other), updated: Date.now() }),
-        { record_id: s.keyringRecordId }
+    await writeKeyringChange.call(this, s.keyringRecordId, data,
+        Object.assign({}, data, { wraps: next, updated: Date.now() })
     );
 }
 
@@ -2679,6 +2766,10 @@ export async function pinPeerKey(this: any, params: { user_id: string; fingerpri
         await this.__projectIdInput;
     }
     let s = encState.call(this);
+    if (s) {
+        // Right after a page load the device-store unlock may still be running.
+        await awaitDeviceUnlock(s);
+    }
     if (!s || s.status !== 'unlocked') {
         throw new SkapiError('Encryption is locked.', { code: 'ENCRYPTION_LOCKED' });
     }
@@ -2791,6 +2882,15 @@ export async function unlockEncryptionWithRecoveryCode(
         throw new SkapiError('"code" is required.', { code: 'INVALID_PARAMETER' });
     }
 
+    // The keyring is re-wrapped under `password` below and every older password
+    // wrap is deleted, so a typo there would leave it openable by the new
+    // recovery code only. Cognito checks it is the account's current password
+    // first; a wrong one rejects with INCORRECT_USERNAME_OR_PASSWORD and changes
+    // nothing. The session itself is not touched by the check.
+    if (params.password) {
+        await verifyCurrentPassword.call(this, params.password);
+    }
+
     s.scope = scopeOf.call(this);
     let user_id = this.user.user_id;
     let gen = s.gen;
@@ -2833,9 +2933,8 @@ export async function unlockEncryptionWithRecoveryCode(
 
     zeroize(mkBytes);
 
-    await this.postRecord(
-        Object.assign({}, keyring.data, { wraps, updated: Date.now() }),
-        { record_id: keyring.record_id }
+    await writeKeyringChange.call(this, keyring.record_id, keyring.data,
+        Object.assign({}, keyring.data, { wraps, updated: Date.now() })
     );
 
     if (s.cfg.persistDevice) {
@@ -2860,6 +2959,8 @@ export async function regenerateEncryptionRecoveryCode(this: any): Promise<{ enc
     if (!s) {
         throw new SkapiError('Encryption is not enabled for this instance.', { code: 'INVALID_REQUEST' });
     }
+    // Right after a page load the device-store unlock may still be running.
+    await awaitDeviceUnlock(s);
     if (s.status !== 'unlocked' || !s.mk) {
         throw new SkapiError(
             'Encryption must be unlocked to issue an encryption recovery code. Only someone who can already decrypt can create one.',
@@ -2896,9 +2997,8 @@ export async function regenerateEncryptionRecoveryCode(this: any): Promise<{ enc
     zeroize(mkBytes);
 
     let wraps = (keyring.data.wraps || []).filter((w: any) => w.p !== 'recovery').concat([minted.wrap]);
-    await this.postRecord(
-        Object.assign({}, keyring.data, { wraps, updated: Date.now() }),
-        { record_id: s.keyringRecordId }
+    await writeKeyringChange.call(this, s.keyringRecordId, keyring.data,
+        Object.assign({}, keyring.data, { wraps, updated: Date.now() })
     );
 
     return { encryptionRecoveryCode: minted.code };
