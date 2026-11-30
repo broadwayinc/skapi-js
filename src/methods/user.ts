@@ -1028,7 +1028,22 @@ export async function openIdLogin(params: {
     }
 
     // ACCOUNT_EXISTS (the account exists and merge was not asked) comes back as the server's error.
-    let oplog = await request.bind(this)("openid-logger", payload);
+    let oplog;
+    try {
+        oplog = await request.bind(this)("openid-logger", payload);
+    }
+    catch (err: any) {
+        // Older backends do not know custom_auth and refuse the key ('Key "custom_auth" is invalid.').
+        // Send once more without it: the answer is then the password path below.
+        let msg = String(err?.message || '').toLowerCase();
+        if (payload.custom_auth && err?.code === 'INVALID_REQUEST' && msg.includes('custom_auth') && msg.includes('invalid')) {
+            delete payload.custom_auth;
+            oplog = await request.bind(this)("openid-logger", payload);
+        }
+        else {
+            throw err;
+        }
+    }
 
     if (oplog?.openid_auth) {
         // { username: full Cognito username, proof }: signed in with Cognito CUSTOM_AUTH. The proof
