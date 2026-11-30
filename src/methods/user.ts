@@ -312,8 +312,13 @@ const sessionEpoch = new WeakMap<object, number>();
 // The Cognito username of each instance's sign-in when it was made with openIdLogin(), whose
 // password the backend gives to the SDK and the app never sees. verifyCurrentPassword() does not
 // check an app-given password for that sign-in (see there). Set when that sign-in succeeds, removed
-// by any other sign-in and by sign-out.
-const openIdSignInUser = new WeakMap<object, string>();
+// by any other sign-in, by loginWithToken() and by sign-out.
+// `password`: only when record encryption is on and openIdLogin() signed in with the account's
+// password (the older path), that password, for this sign-in only. Held in memory here and nowhere
+// else (no storage, no device store, no log, never sent): unlockEncryption() and
+// unlockEncryptionWithRecoveryCode() add a keyring wrap under it, so the next openIdLogin() opens
+// the keyring without the recovery code (see openIdSignInPassword()).
+const openIdSignInUser = new WeakMap<object, { username: string; password?: string }>();
 
 // How long a request waits for a token refresh (2.7.0). The refresh is a plain fetch to the
 // sign-in service, and a connection that stalls after a sleep instead of failing never
@@ -610,7 +615,8 @@ export function authentication() {
             const runSignInListeners = () => {
                 // Every successful sign-in comes through here, so it is where the sign-in's kind is noted.
                 if (is_openid) {
-                    openIdSignInUser.set(this, username);
+                    // The password only on the password path with record encryption on (none on the proof path).
+                    openIdSignInUser.set(this, (encState.call(this) && password && !openIdProof) ? { username, password } : { username });
                 }
                 else {
                     openIdSignInUser.delete(this);
@@ -2116,19 +2122,39 @@ export async function forgotPassword(
  * backend gave that password to the SDK and the app never saw it, so the app has no password of
  * that account to give here and the call works as it did before this check.
  */
-export function verifyCurrentPassword(password: string): Promise<boolean> {
-    // The username of the current sign-in only: the session's id token, or the token loginWithToken()
-    // stored when it was given no session. cognitoUser can still hold an earlier sign-in's user.
+// The Cognito username of the current sign-in only: the session's id token, or the token
+// loginWithToken() stored when it was given no session. cognitoUser can still hold an earlier
+// sign-in's user.
+function currentCognitoUsername(this: any): string {
     let username = this.session?.getIdToken?.()?.payload?.['cognito:username'];
     if (!username && this.bearerToken) {
         try {
             username = getUserFromToken(this.bearerToken)?.['cognito:username'];
         } catch (e) { }
     }
+    return username || '';
+}
+
+/**
+ * The account password the current openIdLogin() sign-in was made with (record encryption on, the
+ * older password path), or '' for any other sign-in (a password sign-in, the proof path, a restored
+ * session, encryption off). The app never sees it; the encryption keyring adds a wrap under it when
+ * the keyring is opened another way in this session.
+ */
+export function openIdSignInPassword(this: any): string {
+    let held = openIdSignInUser.get(this);
+    if (!held?.password || !this.user?.user_id || held.username !== currentCognitoUsername.call(this)) {
+        return '';
+    }
+    return held.password;
+}
+
+export function verifyCurrentPassword(password: string): Promise<boolean> {
+    let username = currentCognitoUsername.call(this);
     if (!this.user?.user_id || !username) {
         return Promise.reject(new SkapiError('User login is required.', { code: 'INVALID_REQUEST' }));
     }
-    if (openIdSignInUser.get(this) === username) {
+    if (openIdSignInUser.get(this)?.username === username) {
         return Promise.resolve(false);
     }
 

@@ -3053,6 +3053,11 @@ export default class Skapi {
 	 * IndexedDB and is therefore always locked after a token restore. It only opens
 	 * encryption that is already set up (at the first login with the password); for
 	 * an account that has never done that it rejects with NOT_EXISTS.
+	 *
+	 * In a session signed in with openIdLogin() where encryption stayed locked (an
+	 * account with a password that was merged with OpenID), the account's old
+	 * password opens it here, and the keyring is also sealed for OpenID sign-in:
+	 * the next openIdLogin() on any device unlocks without it.
 	 * @param params Request parameters.
 	 * @returns A promise that resolves to Promise<{ status: string }>.
 	 */
@@ -3082,6 +3087,18 @@ export default class Skapi {
 	 *
 	 * `password` is checked first: when it is not the account's current password the
 	 * call rejects with INCORRECT_USERNAME_OR_PASSWORD and nothing changes.
+	 *
+	 * OpenID sign-in: openIdLogin() unlocks encryption by itself. It reports 'locked'
+	 * when the keyring is sealed under something else: an account with a password of
+	 * its own that was merged with OpenID (sealed under that old password), or an
+	 * OpenID setup re-created or a server key rotated (sealed for the earlier
+	 * setup). Call this with the code (no password needed) in that openIdLogin()
+	 * session: it also seals the keyring for OpenID sign-in, so it is needed once
+	 * and every later openIdLogin() on any device unlocks without the code.
+	 * Leave `password` out in that session: there it is not checked against the
+	 * account, and giving one replaces the keyring's existing password wraps with
+	 * one under that string, so the old password stops opening it (openIdLogin()
+	 * still does).
 	 * @param params `code`: the saved encryption recovery code. `password`: the new password.
 	 * @returns A promise that resolves to Promise<{ status, repaired, encryptionRecoveryCode }>.
 	 */

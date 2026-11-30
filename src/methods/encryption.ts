@@ -28,7 +28,7 @@ import { encodeUtf8, decodeUtf8 } from '../utils/utils';
 // Only for readStoredEnvelope, and only called at run time, never while the modules load.
 import { request } from '../utils/network';
 import { normalizeRecord } from './database';
-import { verifyCurrentPassword } from './user';
+import { verifyCurrentPassword, openIdSignInPassword } from './user';
 import { recordIdOrUniqueId } from './param_restrictions';
 import {
     ENC_V,
@@ -1531,6 +1531,19 @@ async function mintPasswordWrap(s: EncState, scope: string, user_id: string, pas
     };
 }
 
+/** True when one of the password wraps in `wraps` opens under `password`. */
+async function passwordWrapOpens(scope: string, user_id: string, wraps: any[], password: string): Promise<boolean> {
+    for (let w of (wraps || []).filter((w: any) => w?.p === 'password')) {
+        try {
+            let kek = await deriveKek(password, b64uToBytes(w.kdf.s), w.kdf.it, kekInfo(scope, user_id));
+            zeroize(await openGcm(kek, b64uToBytes(w.iv), b64uToBytes(w.ct), mkAad(scope, user_id, w.kdf.it, w.kdf.s)));
+            return true;
+        }
+        catch (err) { }
+    }
+    return false;
+}
+
 async function provisionKeyring(this: any, s: EncState, password: string, gen: number): Promise<void> {
     let user_id = this.user.user_id;
     let scope = s.scope;
@@ -1669,8 +1682,12 @@ async function provisionKeyring(this: any, s: EncState, password: string, gen: n
     s.reason = '';
 }
 
-/** Open an existing keyring with the user's password. */
-async function unlockKeyring(this: any, s: EncState, keyring: any, password: string, gen: number): Promise<void> {
+/**
+ * Open an existing keyring with the user's password. `openIdPassword`: the password an openIdLogin()
+ * sign-in of this session was made with (unlockEncryption() only); when it does not open the keyring
+ * yet, a password wrap under it is added, so the next openIdLogin() opens the keyring.
+ */
+async function unlockKeyring(this: any, s: EncState, keyring: any, password: string, gen: number, openIdPassword?: string): Promise<void> {
     let user_id = this.user.user_id;
     let scope = s.scope;
     let data = keyring.data;
@@ -1710,9 +1727,35 @@ async function unlockKeyring(this: any, s: EncState, keyring: any, password: str
     }
 
     let mk = await importAesGcm(mkBytes);
+
+    // Minted before adoptKeyring() while the master key bytes are in hand, written after it.
+    let openIdWrap: any = null;
+    if (openIdPassword && openIdPassword !== password) {
+        try {
+            if (!(await passwordWrapOpens(scope, user_id, wraps, openIdPassword))) {
+                openIdWrap = await mintPasswordWrap(s, scope, user_id, openIdPassword, mkBytes);
+            }
+        }
+        catch (err) {
+            this.log('encryption:openIdWrap:failed', err);
+        }
+    }
     zeroize(mkBytes);
 
     await adoptKeyring.call(this, s, keyring, mk, gen);
+
+    // The unlock has succeeded: a failure to add the wrap does not fail it (the next openIdLogin()
+    // then asks for the recovery code again, as before).
+    if (openIdWrap && s.gen === gen && s.status === 'unlocked') {
+        try {
+            await writeKeyringChange.call(this, keyring.record_id, data,
+                Object.assign({}, data, { wraps: wraps.concat([openIdWrap]), updated: Date.now() })
+            );
+        }
+        catch (err) {
+            this.log('encryption:openIdWrap:failed', err);
+        }
+    }
 }
 
 /** Load the identity key and pins out of a keyring record given an open MK. */
@@ -1856,7 +1899,7 @@ async function repairPublicKey(this: any, s: EncState, gen: number): Promise<voi
  * tokens has proven no password, so creating a keyring there would seal the user's
  * data under whatever was typed, and their real password could never open it.
  */
-export async function ensureKeyring(this: any, password: string, opt?: { create?: boolean }): Promise<void> {
+export async function ensureKeyring(this: any, password: string, opt?: { create?: boolean; openIdPassword?: string }): Promise<void> {
     let s = encState.call(this);
     if (!s || !this.user?.user_id) {
         return;
@@ -1876,7 +1919,7 @@ export async function ensureKeyring(this: any, password: string, opt?: { create?
         return;
     }
     if (keyring) {
-        await unlockKeyring.call(this, s, keyring, password, gen);
+        await unlockKeyring.call(this, s, keyring, password, gen, opt?.openIdPassword);
     }
     else if (opt?.create === false) {
         throw new SkapiError(
@@ -1907,8 +1950,9 @@ export async function unlockEncryption(this: any, params: { password: string }):
         throw new SkapiError('"password" is required.', { code: 'INVALID_PARAMETER' });
     }
 
-    // Opens an existing keyring only; never creates one (see ensureKeyring).
-    await ensureKeyring.call(this, params.password, { create: false });
+    // Opens an existing keyring only; never creates one (see ensureKeyring). In a session signed in
+    // with openIdLogin() on the password path, a wrap under that sign-in's password is added too.
+    await ensureKeyring.call(this, params.password, { create: false, openIdPassword: openIdSignInPassword.call(this) });
     if (s.status !== 'unlocked') {
         throw new SkapiError(`Encryption could not be unlocked: ${s.reason}`, { code: 'ENCRYPTION_LOCKED' });
     }
@@ -2922,6 +2966,15 @@ export async function unlockEncryptionWithRecoveryCode(
         wraps = wraps.filter((w: any) => w.p !== 'password');
         wraps.push(await mintPasswordWrap(s, s.scope, user_id, params.password, mkBytes));
         repaired = true;
+    }
+
+    // A session signed in with openIdLogin() on the password path: the keyring was locked under
+    // something else (the password of a merged account, an older OpenID password). A wrap under this
+    // sign-in's password is added unless one already opens, so the next openIdLogin() on any device
+    // opens the keyring without the code. Every other wrap stays.
+    let openIdPassword = openIdSignInPassword.call(this);
+    if (openIdPassword && openIdPassword !== params.password && !(await passwordWrapOpens(s.scope, user_id, wraps, openIdPassword))) {
+        wraps.push(await mintPasswordWrap(s, s.scope, user_id, openIdPassword, mkBytes));
     }
 
     if (s.cfg.recovery === 'code') {
