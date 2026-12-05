@@ -3456,22 +3456,38 @@ export default class Skapi {
 	/**
 	 * Turns on authenticator app MFA for the signed-in user after setupMFA(), confirming a code from the app.
 	 * From then on login() rejects with MFA_REQUIRED until verifyMFA() is called.
-	 * @param params The code from the authenticator app.
+	 * With `password`, the account is also signed out on every other device and this session stays
+	 * signed in (a wrong password rejects with INCORRECT_USERNAME_OR_PASSWORD and nothing changes).
+	 * Without it, other sessions stay signed in.
+	 * @param params code: the code from the authenticator app. password: the account password, to sign out every other session.
 	 * @returns A promise that resolves to 'SUCCESS: MFA has been enabled.'.
 	 */
 	@formHandler({ preventMultipleCalls: true })
 	enableMFA(params: {
 		/** 6 digit code from the authenticator app. */
 		code: string;
+		/** The account password. Given, every other session of the account is signed out; this one stays signed in. */
+		password?: string;
 	}): Promise<'SUCCESS: MFA has been enabled.'> {
 		return enableMFA.bind(this)(params);
 	}
 	/**
-	 * Turns off authenticator app MFA for the signed-in user.
+	 * Turns off authenticator app MFA for the signed-in user. Requires proof: a current code from
+	 * the authenticator app, or the account's password. A wrong code rejects with INVALID_CODE, a
+	 * wrong password with INCORRECT_USERNAME_OR_PASSWORD, and MFA stays on. A session signed in with
+	 * openIdLogin() has no password the app knows: it gives a code (a password is refused, with
+	 * INVALID_REQUEST or INCORRECT_USERNAME_OR_PASSWORD). When both are given the code is used.
+	 * @param params code: 6 digit code from the authenticator app. password: the account password.
 	 * @returns A promise that resolves to 'SUCCESS: MFA has been disabled.'.
 	 */
-	disableMFA(): Promise<'SUCCESS: MFA has been disabled.'> {
-		return disableMFA.bind(this)();
+	@formHandler({ preventMultipleCalls: true })
+	disableMFA(params: {
+		/** 6 digit code from the authenticator app. Required unless 'password' is given. */
+		code?: string;
+		/** The account password. Required unless 'code' is given. */
+		password?: string;
+	}): Promise<'SUCCESS: MFA has been disabled.'> {
+		return disableMFA.bind(this)(params);
 	}
 	/**
 	 * Tells whether the signed-in user has authenticator app MFA turned on.

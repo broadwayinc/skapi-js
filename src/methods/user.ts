@@ -2384,9 +2384,37 @@ export async function setupMFA(options?: {
     return { secret, uri };
 }
 
-export async function enableMFA(form: Form<{ code: string; }>): Promise<'SUCCESS: MFA has been enabled.'> {
-    let code = mfaCode(form);
+/**
+ * Turns the account's authenticator app MFA on after setupMFA(), confirming a code from the app.
+ *
+ * With `password`, every other session of the account is signed out and this one stays signed in:
+ * the password is checked first (a throwaway SRP sign-in, verifyCurrentPassword), then the code;
+ * then Cognito signs every session out (GlobalSignOut, this one's refresh token too), this session
+ * signs in again with the password while MFA is still off (so no code is asked for), and only then
+ * MFA is switched on. Without `password` other sessions stay signed in, as before.
+ *
+ * A session signed in with openIdLogin() has no password the app knows: it turns MFA on without
+ * `password`. An account that already has MFA on keeps its sessions as they are.
+ */
+export async function enableMFA(form: Form<{ code: string; password?: string; }>): Promise<'SUCCESS: MFA has been enabled.'> {
+    let params = validator.Params(form, {
+        code: 'string',
+        password: 'string'
+    }, ['code']);
+    let code = mfaCode({ code: params.code });
+    let password = typeof params?.password === 'string' ? params.password : '';
     let user = await mfaAccountUser.bind(this)('turn on MFA');
+    let username = currentCognitoUsername.call(this);
+
+    // Signing the other sessions out takes a sign-in again without a code, so only while MFA is off.
+    let signOutOthers = !!password && !(await getMFAStatus.bind(this)()).enabled;
+
+    if (password) {
+        let checked = await verifyCurrentPassword.bind(this)(password);
+        if (!checked) {
+            throw new SkapiError('This session was signed in with an OpenID provider and has no password to check. Turn on MFA without "password".', { code: 'INVALID_REQUEST' });
+        }
+    }
 
     await new Promise((res, rej) => {
         user.verifySoftwareToken(code, undefined, {
@@ -2402,6 +2430,26 @@ export async function enableMFA(form: Form<{ code: string; }>): Promise<'SUCCESS
         });
     });
 
+    if (signOutOthers) {
+        // Every refresh token of the account is revoked, this session's too.
+        await new Promise((res, rej) => {
+            user.globalSignOut({
+                onSuccess: (result: any) => res(result),
+                onFailure: (err: any) => rej(cognitoErrorParser(err).parsed)
+            });
+        });
+        // This session signs in again before MFA is on, so no code is asked for. The app's onLogin
+        // listener hears the same user again.
+        try {
+            await authentication.bind(this)().authenticateUser(username, password, true);
+        }
+        catch (err: any) {
+            await _out.bind(this)();
+            throw new SkapiError('Every session was signed out, but this one could not sign in again. MFA is still off: sign in and turn it on again.', { code: 'INVALID_REQUEST', cause: err });
+        }
+        user = await mfaAccountUser.bind(this)('turn on MFA');
+    }
+
     await new Promise((res, rej) => {
         user.setUserMfaPreference(undefined, { Enabled: true, PreferredMfa: true }, (err: any) => {
             if (err) {
@@ -2415,8 +2463,62 @@ export async function enableMFA(form: Form<{ code: string; }>): Promise<'SUCCESS
     return 'SUCCESS: MFA has been enabled.';
 }
 
-export async function disableMFA(): Promise<'SUCCESS: MFA has been disabled.'> {
+/**
+ * Turns the account's authenticator app MFA off. Proof is required: a current code from the
+ * authenticator app, or the account's password. A signed-in session alone is not enough, so an
+ * unattended device cannot switch the second step off.
+ *
+ * - code: checked by Cognito against the app the account set up (VerifySoftwareToken). The
+ *   account's MFA settings stay as they are when the code is wrong.
+ * - password: checked by a throwaway SRP sign-in (verifyCurrentPassword); the current session is
+ *   not touched. A session signed in with openIdLogin() has no password the app knows, so it gives
+ *   a code instead.
+ *
+ * When both are given the code is used. An account that has MFA off already answers SUCCESS with
+ * no check, as before.
+ */
+export async function disableMFA(form: Form<{ code?: string; password?: string; }>): Promise<'SUCCESS: MFA has been disabled.'> {
+    let params = validator.Params(form || {}, {
+        code: 'string',
+        password: 'string'
+    });
+    let hasCode = typeof params?.code === 'string' && params.code !== '';
+    let hasPassword = typeof params?.password === 'string' && params.password !== '';
+    if (!hasCode && !hasPassword) {
+        throw new SkapiError('A current code from the authenticator app ("code") or the account password ("password") is required to turn off MFA.', { code: 'INVALID_PARAMETER' });
+    }
+    let code = hasCode ? mfaCode({ code: params.code }) : '';
+
     let user = await mfaAccountUser.bind(this)('turn off MFA');
+
+    if (!(await getMFAStatus.bind(this)()).enabled) {
+        return 'SUCCESS: MFA has been disabled.';
+    }
+
+    if (hasCode) {
+        await new Promise((res, rej) => {
+            (user as any).client.request('VerifySoftwareToken', {
+                AccessToken: user.getSignInUserSession().getAccessToken().getJwtToken(),
+                UserCode: code
+            }, (err: any, result: any) => {
+                if (err) {
+                    rej(mfaCodeError(err, 'EnableSoftwareTokenMFAException'));
+                    return;
+                }
+                if (result?.Status !== 'SUCCESS') {
+                    rej(new SkapiError('Incorrect authenticator code.', { code: 'INVALID_CODE' }));
+                    return;
+                }
+                res(null);
+            });
+        });
+    }
+    else {
+        let checked = await verifyCurrentPassword.bind(this)(params.password);
+        if (!checked) {
+            throw new SkapiError('This session was signed in with an OpenID provider and has no password to check. Give a current code from the authenticator app instead.', { code: 'INVALID_REQUEST' });
+        }
+    }
 
     await new Promise((res, rej) => {
         user.setUserMfaPreference(undefined, { Enabled: false, PreferredMfa: false }, (err: any) => {
