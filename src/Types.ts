@@ -1298,7 +1298,7 @@ export type TicketAction =
         retry?: boolean;
     }
     | {
-        /** Post a record. Everything but `user_id` is the payload postRecord() sends, so the same rules apply. A `unique_id` makes a retried webhook update the same record instead of adding one. Answers the record (RecordData). */
+        /** Post a record. Everything but `user_id` is the payload postRecord() sends, so the same rules apply. One record in the project can have a `unique_id` at a time: a post with a unique ID that a record already has is refused ('Unique ID "<id>" is already taken.', ACTION_FAILED) and the chain stops there, so a repeated webhook adds no second record. It never updates the record; `record_id` (the record ID or the unique ID) does. Answers the record (RecordData). */
         act: 'pstr';
         exe: {
             table: string | {
