@@ -1193,7 +1193,7 @@ export type TicketCondition = {
  *   of the condition filter on it ("data[status]", "table[access_group]", "email_verified").
  * - `${params}`: { event, event_id, time }, and `data_private`, `data_offloaded` or
  *   `data_omitted` (true) when the record's `data` is withheld and reads null: a private
- *   record, data over 32 KiB, or a record too large to carry.
+ *   record, data over 32 KiB, or data that could not be carried with the event.
  * - `${user}` and `user` rows: the user who uploaded the record, or the new user. A record the
  *   project owner uploaded has none: a `user` row then never matches, and `${user[...]}` fails
  *   with AUTH_REQUIRED.
