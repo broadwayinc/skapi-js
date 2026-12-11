@@ -1126,8 +1126,17 @@ export type TicketSignatureCondition = {
  * What a consumption request must look like before the ticket's actions run. The parts are
  * checked in the order listed here and the first part that fails is the reported one. An absent
  * or empty part checks nothing.
+ *
+ * With `event` the ticket has no endpoint: it runs on the event instead of on a request, and
+ * only `body` and `user` rows may stand next to it (see TicketEvent).
  */
 export type TicketCondition = {
+    /**
+     * Run the ticket when something happens in the project, instead of when it is called.
+     * See TicketEvent. Fixed when the ticket is created: registering it again with `event`
+     * added or removed is refused (delete the ticket and register it again).
+     */
+    event?: TicketEvent;
     /** Answer HTTP 200 even when the consumption fails. For webhooks that retry on errors. It only changes the status: a failing request still fails. */
     return200?: boolean;
     /** Absent = both allowed. */
@@ -1163,6 +1172,48 @@ export type TicketCondition = {
      */
     record_access?: string;
 }
+
+/**
+ * What an event ticket runs on, written as `condition.event`. One event per ticket.
+ *
+ * - `{ type: 'record_created', table: 'orders' }`: once for each record created in that table,
+ *   however it was created (postRecord(), another ticket, the MCP server). `table` is the name
+ *   itself, as the app writes it in postRecord(), never a reference.
+ * - `{ type: 'user_created' }`: once for each new account of the project, when its user row
+ *   appears: at the account's first login, or when an admin creates it. No `table`.
+ *
+ * The run starts a moment after the event, as a queued run (it counts toward the plan's queued
+ * ticket runs), and nothing waits for it: a Respond answers nobody. A new or changed event
+ * ticket is live within a minute.
+ *
+ * What the run reads:
+ * - `${body}`: for record_created the record as postRecord() resolves with it (record_id,
+ *   user_id, table, data, index, tags, ...); for user_created the profile { user_id, email,
+ *   email_verified, name, locale, access_group, approved, timestamp, anonymous }. `body` rows
+ *   of the condition filter on it ("data[status]", "table[access_group]", "email_verified").
+ * - `${params}`: { event, event_id, time }, and `data_private`, `data_offloaded` or
+ *   `data_omitted` (true) when the record's `data` is withheld and reads null: a private
+ *   record, data over 32 KiB, or a record too large to carry.
+ * - `${user}` and `user` rows: the user who uploaded the record, or the new user. A record the
+ *   project owner uploaded has none: a `user` row then never matches, and `${user[...]}` fails
+ *   with AUTH_REQUIRED.
+ * - `${method}` reads "EVENT"; `${ip}` and `${user_agent}` are empty text. There are no
+ *   headers: a `${headers[...]}` reference fails the action with PATH_NOT_FOUND.
+ *
+ * Refused at registration next to `event`: `method`, `signature`, `ip`, `user_agent`,
+ * `headers`, `params`, `record_access`, `return200` and `limit_per_user`. In a record_created
+ * ticket also: a pstr action at any depth, a req to a ticket URL of the same project, and a req
+ * whose scheme or host is a reference (a record it posts could start the ticket again).
+ *
+ * An event ticket cannot be called: consumeTicket() and its POST and GET links answer
+ * EVENT_ONLY. An event that does not pass the `body` and `user` rows runs nothing, costs
+ * nothing and is not logged. Delivery is not exactly once and not in order: an event can run
+ * twice in rare cases and, more rarely, not at all. Files of a record arrive after
+ * record_created, and data the client encrypted cannot be read.
+ */
+export type TicketEvent =
+    | { type: 'record_created'; /** The table's name, written out. */ table: string }
+    | { type: 'user_created' };
 
 /**
  * Skapi's own billing rows only (the super master registers them): the response check a `req`
@@ -1212,7 +1263,7 @@ export type TicketResponseCondition = Pick<TicketCondition, 'headers' | 'user' |
  * Every action but resp and cond answers something (the record, the response as { status, headers, body }, a SUCCESS
  * text) and may carry a Then chain (`actions`, reading the answer as `${response}`). A Condition
  * action in that chain checks the answer: its `response` rows read it whole (key "") or by key,
- * whatever its shape. `retry: true` on acsg, acsr, pstr, req, mail and nlsd tries a failure again,
+ * whatever its shape. `retry: true` on acsg, acsr, pstr, getr, req, mail, nlsd and push tries a failure again,
  * up to 3 more times, 1, 2 and 4 seconds apart, while the time budget holds them; never for a
  * failure inside Then, nor for a refusal waiting cannot change (a bad address, a missing template
  * or newsletter, the month's e-mail sends used up). An e-mail or newsletter already queued is
@@ -1262,11 +1313,69 @@ export type TicketAction =
             /** Update instead of create. */
             record_id?: string;
             reference?: string;
+            /** Title and body of the push notification sent to the uploader's subscribers when the record is created with table.subscription.notify_subscribers. */
+            notification?: { title: string; body: string };
             readonly?: boolean;
             source?: PostRecordConfig['source'];
             /** Post as this user instead of the project owner. */
             user_id?: string;
             /** The Then chain, reading the record as `${response}` (`${response[record_id]}`). */
+            actions?: TicketAction[];
+        };
+        err?: TicketAction[];
+        retry?: boolean;
+    }
+    | {
+        /**
+         * Read records: the getRecords() query, with the same access rules and errors. Answers what
+         * getRecords() resolves with: { list, endOfList, startKey }, each item a RecordData.
+         * At least one of `record_id`, `unique_id`, `table` and `reference`. Every value but
+         * `actions` is templated, and a value that is one whole reference keeps its type
+         * ("limit": "${body[limit]}" stays a number, "startKey": "${body[startKey]}" an object).
+         *
+         * - A query that matches nothing is a success: `list` is [] and the chain goes on. To stop
+         *   there, check the key "list[0][record_id]" with a Check answer action in the Then chain.
+         * - A read by `record_id` or `unique_id` of a record that does not exist fails with
+         *   ACTION_FAILED, `detail: { code: 'NOT_EXISTS' }`, and is not retried.
+         * - A ticket has no key to open a private record with, so there is no `private_key`.
+         */
+        act: 'getr';
+        exe: {
+            /** One record, by its record ID. */
+            record_id?: string;
+            /** One record, by its unique ID. */
+            unique_id?: string;
+            /**
+             * A table, as a name or as { name, access_group?, subscription? }. A plain name is read as
+             * { name }: unlike pstr, no access group is filled in. `index` and `tag` need the access group.
+             */
+            table?: string | {
+                name: string;
+                access_group?: number | 'public' | 'authorized' | 'admin' | 'private';
+                /** A user ID: the subscription records of that user. */
+                subscription?: string;
+            };
+            /** The records that reference this record ID or unique ID. */
+            reference?: string;
+            index?: {
+                name: string | '$updated' | '$uploaded' | '$referenced_count' | '$user_id';
+                value: string | number | boolean;
+                condition?: Condition;
+                range?: string | number | boolean;
+            };
+            tag?: string;
+            /** How many records at most. Default 50. */
+            limit?: number | string;
+            ascending?: boolean | string;
+            /** The `startKey` of an earlier answer: the read goes on after it. */
+            startKey?: { [key: string]: any } | string;
+            /**
+             * Read as this user instead of the project owner: the answer holds what that user's own
+             * getRecords() would. Absent, the project owner reads; a private record of a user then
+             * comes back with `data` as { "__is_private__": null } unless the owner was given access.
+             */
+            user_id?: string;
+            /** The Then chain, reading the answer as `${response}` (`${response[list][0][data]}`). */
             actions?: TicketAction[];
         };
         err?: TicketAction[];
@@ -1287,8 +1396,8 @@ export type TicketAction =
              * any other control character and every character outside ASCII is percent-encoded.
              */
             url: string;
-            /** Default GET. */
-            method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
+            /** Default GET. Any other method name is refused. */
+            method?: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS';
             /**
              * The name of a Secret Key of the project, never the secret itself. Must exist at
              * registration. Never templated.
@@ -1328,7 +1437,16 @@ export type TicketAction =
              * Each message names the header, never its value.
              */
             headers?: { [name: string]: string };
-            /** POST and PUT body. Sent as JSON when a content-type header says application/json, else form encoded. */
+            /**
+             * The body of a POST, PUT or PATCH; no other method sends one. Sent as JSON when a content-type header
+             * says application/json, else form encoded. In a form body a nested value is sent under
+             * bracket keys: { metadata: { user_id: "u1" } } goes out as metadata[user_id]=u1, and
+             * { items: [{ price: "p" }] } as items[0][price]=p. A flat key written with brackets
+             * ("metadata[user_id]") still works, and a list of plain values still repeats its key
+             * (a=1&a=2). A form body nested deeper than 32 levels, or one that is a list, is not
+             * sent: the action fails with REQUEST_FAILED. `params` is different: a nested value
+             * there is sent as JSON text.
+             */
             data?: any;
             /** Query string. */
             params?: { [key: string]: any };
@@ -1353,18 +1471,32 @@ export type TicketAction =
          * Send e-mail: one e-mail from a CUSTOM template of the project (the Custom tab of the
          * Automated Emails page) to one address, from the project's alias. Counts as one e-mail
          * send (the plan's monthly sends, the Free owner cap and the complaint shutoff apply; a
-         * refusal is QUOTA_EXCEEDED). Answers "SUCCESS: E-mail sent to <address>."
+         * refusal is QUOTA_EXCEEDED). Give exactly one of `to` and `user_id`.
+         *
+         * With `to` it answers "SUCCESS: E-mail sent to <address>."
+         *
+         * With `user_id` the e-mail goes to that user's own verified address, and the answer never
+         * holds the address: "SUCCESS: E-mail sent to the user.", or, when nothing was sent,
+         * "SUCCESS: No e-mail sent. The user has no verified e-mail address." (no such user in
+         * the project, no address, or an address that is not verified). That is a success: the
+         * chain goes on and no e-mail send is counted.
          */
         act: 'mail';
         exe: {
             /** The template's ID, as the Custom tab and the upload reply show it. Literal; it must be stored when the ticket is registered. */
             template: string;
-            /** The recipient: one address, or a reference that gives one, such as "${user[email]}" or "${body[email]}". */
-            to: string;
+            /** The recipient: one address, or a reference that gives one, such as "${user[email]}". An address read from the request ("${body[email]}") lets any caller send this template to any address. Not with `user_id`. */
+            to?: string;
+            /**
+             * The recipient as a user of the project: a user ID, or a reference that gives one, such as
+             * "${body[metadata][user_id]}". Not with `to`. A value that is not a user ID when the action runs
+             * fails it (ACTION_FAILED, INVALID_PARAMETER).
+             */
+            user_id?: string;
             /**
              * Values for the placeholders the template carries, by name: { "order": "${body[order][id]}" } fills
              * ${order}. Templated. "service_name" and "email" (the recipient) are filled by default and may be
-             * overwritten here. Up to 30.
+             * overwritten here; with `user_id`, "name" (the user's name, "" when none) is filled too. Up to 30.
              */
             placeholders?: { [name: string]: string | number | boolean };
             actions?: TicketAction[];
@@ -1384,6 +1516,26 @@ export type TicketAction =
             group: 'public' | 'authorized' | number | string;
             /** The newsletter's message_id (getNewsletters()). Literal; it must be stored under the group when the ticket is registered. */
             newsletter: string;
+            actions?: TicketAction[];
+        };
+        err?: TicketAction[];
+        retry?: boolean;
+    }
+    | {
+        /**
+         * Send notification: a push notification to users of the project, on every device each of them
+         * registered with subscribeNotification(). The notification is queued and there is no delivery
+         * receipt: a user with no registered device gets nothing, and that is not a failure.
+         * Answers "SUCCESS: Notification queued."
+         */
+        act: 'push';
+        exe: {
+            /** One user ID, a list of them, or a reference that gives either, such as "${placeholder[BUYER]}". */
+            user_id: string | string[];
+            /** The notification's title. Templated. */
+            title: string;
+            /** The notification's text. Templated. */
+            body: string;
             actions?: TicketAction[];
         };
         err?: TicketAction[];
@@ -1468,7 +1620,7 @@ export type Ticket = {
     count?: number;
     /** Absolute expiry in ms since epoch. Absent = never. */
     time_to_live?: number;
-    /** true = once per user, n = n times. Absent or 0 = unlimited. Only enforced for signed-in consumers. */
+    /** true = once per user, n = n times. Absent or 0 = unlimited. Only enforced for signed-in consumers. Never set on an event ticket (`condition.event`). */
     limit_per_user?: boolean | number;
     /** Created at (ms). */
     timestamp: number;
@@ -1545,6 +1697,8 @@ export type TicketErrorCode =
     | 'QUOTA_EXCEEDED'
     | 'ALREADY_RESPONDED'
     | 'TICKET_BUSY'
+    /** The ticket runs on an event (`condition.event`) and cannot be called. */
+    | 'EVENT_ONLY'
     | 'INTERNAL_ERROR';
 
 /**

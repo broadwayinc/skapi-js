@@ -51,6 +51,7 @@ export type {
     Subscription,
     Ticket,
     TicketCondition,
+    TicketEvent,
     TicketConditionOperator,
     TicketConditionRow,
     TicketSignatureCondition,
