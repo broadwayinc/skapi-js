@@ -1182,6 +1182,11 @@ export type TicketCondition = {
  *   itself, as the app writes it in postRecord(), never a reference.
  * - `{ type: 'user_created' }`: once for each new account of the project, when its user row
  *   appears: at the account's first login, or when an admin creates it. No `table`.
+ * - `{ type: 'email_received' }`: once for each e-mail that comes to the project's e-mail alias
+ *   (<alias>@<mail domain>). The project needs an e-mail alias. No `table`. A mail from an
+ *   address at the mail domain, or one a program wrote by itself (Auto-Submitted, Precedence
+ *   bulk, junk or list) is dropped; so is spam. Limit who can start it with a `body` row on
+ *   "from_address": the From the e-mail claims, which a sender can forge.
  *
  * The run starts a moment after the event, as a queued run (it counts toward the plan's queued
  * ticket runs), and nothing waits for it: a Respond answers nobody. A new or changed event
@@ -1190,14 +1195,18 @@ export type TicketCondition = {
  * What the run reads:
  * - `${body}`: for record_created the record as postRecord() resolves with it (record_id,
  *   user_id, table, data, index, tags, ...); for user_created the profile { user_id, email,
- *   email_verified, name, locale, access_group, approved, timestamp, anonymous }. `body` rows
- *   of the condition filter on it ("data[status]", "table[access_group]", "email_verified").
+ *   email_verified, name, locale, access_group, approved, timestamp, anonymous }; for
+ *   email_received the e-mail { from_address, from_name, to, cc, subject, text, date,
+ *   message_id, in_reply_to, references, attachments: [{ name, size, type }] } (text is made
+ *   from the HTML when the e-mail has no text part; the whole text, never cut). `body` rows
+ *   of the condition filter on it ("data[status]", "table[access_group]", "email_verified",
+ *   "from_address").
  * - `${params}`: { event, event_id, time }, and `data_private`, `data_offloaded` or
  *   `data_omitted` (true) when the record's `data` is withheld and reads null: a private
  *   record, data over 32 KiB, or data that could not be carried with the event.
  * - `${user}` and `user` rows: the user who uploaded the record, or the new user. A record the
- *   project owner uploaded has none: a `user` row then never matches, and `${user[...]}` fails
- *   with AUTH_REQUIRED.
+ *   project owner uploaded has none, and neither has an e-mail: a `user` row then never
+ *   matches, and `${user[...]}` fails with AUTH_REQUIRED.
  * - `${method}` reads "EVENT"; `${ip}` and `${user_agent}` are empty text. There are no
  *   headers: a `${headers[...]}` reference fails the action with PATH_NOT_FOUND.
  *
@@ -1214,7 +1223,8 @@ export type TicketCondition = {
  */
 export type TicketEvent =
     | { type: 'record_created'; /** The table's name, written out. */ table: string }
-    | { type: 'user_created' };
+    | { type: 'user_created' }
+    | { type: 'email_received' };
 
 /**
  * Skapi's own billing rows only (the super master registers them): the response check a `req`
@@ -1500,6 +1510,15 @@ export type TicketAction =
              * overwritten here; with `user_id`, "name" (the user's name, "" when none) is filled too. Up to 30.
              */
             placeholders?: { [name: string]: string | number | boolean };
+            /**
+             * Makes the e-mail a reply in a conversation: one message ID, such as "${body[message_id]}" in an
+             * email_received ticket. Sets the In-Reply-To header. Templated; empty sets nothing. When the
+             * action runs its first message ID is used, and a value with none sets no header. Pair it with a
+             * template subject such as "Re: ${subject}" and placeholders { subject: "${body[subject]}" }.
+             */
+            in_reply_to?: string;
+            /** The References header: message IDs separated by spaces, such as "${body[references]} ${body[message_id]}". Templated. The In-Reply-To ID when not given. What is not a message ID is left out. */
+            references?: string;
             actions?: TicketAction[];
         };
         err?: TicketAction[];
