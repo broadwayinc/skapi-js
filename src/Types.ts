@@ -1246,7 +1246,7 @@ export type TicketResponseCondition = Pick<TicketCondition, 'headers' | 'user' |
  * | `${user}`, `${user[key]}` | The signed-in user's attributes. Signed requests only. |
  * | `${ip}`, `${user_agent}`, `${method}` | The caller's IP address, User-Agent and HTTP method. |
  * | `${record_access}` | The record ID the condition's `record_access` names. Signed requests only. |
- * | `${response}`, `${response[key]}` | The answer of the enclosing action, in its Then chain (`actions`) and the `err` chains inside it: the record a pstr posted, the response of a req ({ status, headers, body }), the SUCCESS text of acsg, acsr, mail and nlsd. |
+ * | `${response}`, `${response[key]}` | The answer of the enclosing action, in its Then chain (`actions`) and the `err` chains inside it: the record a pstr posted, the response of a req ({ status, headers, body }), the converted value of a conv, the SUCCESS text of acsg, acsr, mail and nlsd. |
  * | `${error}`, `${error[key]}` | In an `err` chain, the failure: `code`, `message`, `detail`, `action` (the act) and `path`. |
  * | `${ticket}`, `${ticket[key]}` | This consumption: `id`, `service`, `owner`, `consume_id`, `timestamp` and `hash`. `${ticket[now]}` is the time the value is filled in, in ms like `timestamp`, also in a run that goes on later. |
  * | `${CLIENT_SECRET}` | Reserved. See `secretName` on the req action. |
@@ -1262,7 +1262,7 @@ export type TicketResponseCondition = Pick<TicketCondition, 'headers' | 'user' |
  * on a request that is not signed in. Its `err` chain runs and the consumption stops.
  *
  * Every action but resp and cond answers something (the record, the response as { status, headers, body }, a SUCCESS
- * text) and may carry a Then chain (`actions`, reading the answer as `${response}`). A Condition
+ * text, the converted value of a conv) and may carry a Then chain (`actions`, reading the answer as `${response}`). A Condition
  * action in that chain checks the answer: its `response` rows read it whole (key "") or by key,
  * whatever its shape. `retry: true` on acsg, acsr, pstr, getr, req, mail, nlsd and push tries a failure again,
  * up to 3 more times, 1, 2 and 4 seconds apart, while the time budget holds them; never for a
@@ -1541,6 +1541,29 @@ export type TicketAction =
         };
         err?: TicketAction[];
         retry?: boolean;
+    }
+    | {
+        /**
+         * Convert: one value into base64 or JSON text, or back. Answers the converted value, read as
+         * `${response}` in its Then chain (`${response[key]}` for parsed JSON). A value it cannot
+         * convert fails the action with ACTION_FAILED (detail code INVALID_PARAMETER); the message never
+         * holds the value. Never retried.
+         */
+        act: 'conv';
+        exe: {
+            /** Any JSON, templated: a value that is one whole reference keeps its type. Required (null is a value). */
+            value: any;
+            /**
+             * Literal. "base64" | "base64url": the value as UTF-8 text, encoded (base64url: URL-safe, no
+             * padding); a value that is not text is written as compact JSON text first.
+             * "text_from_base64" | "text_from_base64url": the text a base64 value holds (padding optional,
+             * whitespace ignored; it must be UTF-8 text). "value_from_json": the value a JSON text holds (the
+             * value must be text). "json_text": the value as compact JSON text.
+             */
+            to: 'base64' | 'base64url' | 'text_from_base64' | 'text_from_base64url' | 'value_from_json' | 'json_text';
+            actions?: TicketAction[];
+        };
+        err?: TicketAction[];
     }
     | {
         /**
