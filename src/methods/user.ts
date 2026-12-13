@@ -227,7 +227,7 @@ export async function registerTicket(
         /** Absolute expiry in ms since epoch, must be in the future. null = never. */
         time_to_live?: number | null;
         condition?: TicketCondition;
-        /** At most 50 actions in the whole tree, nested at most 8 deep. [] is stored as none. */
+        /** At most 50 actions in the whole tree, nested at most 8 deep. [] is stored as none. Sent to the backend as written, so each act must be its short code (pstr, mail ...): the readable names are refused here. */
         actions?: TicketAction[];
         /** Legacy. Converted to `actions` on write, one action per key in this order: request, update_service, access_group, record_access. */
         action?: {

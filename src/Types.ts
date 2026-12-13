@@ -1257,7 +1257,7 @@ export type TicketResponseCondition = Pick<TicketCondition, 'headers' | 'user' |
  * | `${ip}`, `${user_agent}`, `${method}` | The caller's IP address, User-Agent and HTTP method. |
  * | `${record_access}` | The record ID the condition's `record_access` names. Signed requests only. |
  * | `${response}`, `${response[key]}` | The answer of the enclosing action, in its Then chain (`actions`) and the `err` chains inside it: the record a pstr posted, the response of a req ({ status, headers, body }), the converted value of a conv, the SUCCESS text of acsg, acsr, mail and nlsd. |
- * | `${error}`, `${error[key]}` | In an `err` chain, the failure: `code`, `message`, `detail`, `action` (the act) and `path`. |
+ * | `${error}`, `${error[key]}` | In an `err` chain, the failure: `code`, `message`, `detail`, `action` (the act, as its short code) and `path`. |
  * | `${ticket}`, `${ticket[key]}` | This consumption: `id`, `service`, `owner`, `consume_id`, `timestamp` and `hash`. `${ticket[now]}` is the time the value is filled in, in ms like `timestamp`, also in a run that goes on later. |
  * | `${CLIENT_SECRET}` | Reserved. See `secretName` on the req action. |
  *
@@ -1279,11 +1279,18 @@ export type TicketResponseCondition = Pick<TicketCondition, 'headers' | 'user' |
  * failure inside Then, nor for a refusal waiting cannot change (a bad address, a missing template
  * or newsletter, the month's e-mail sends used up). An e-mail or newsletter already queued is
  * never sent twice: bookkeeping that fails afterwards is a `warning` on the log row, not a failure.
+ *
+ * `act` is the readable name ('post_record') or its short code ('pstr'). The backend stores and
+ * answers the short code (getTickets(), the log, an error's `action.act`) and takes only the
+ * short code when a ticket is sent to it directly; the skapi.com dashboard and the MCP server
+ * take either and show the readable name. Names: request (req), post_record (pstr), get_records
+ * (getr), set_access_group (acsg), grant_record_access (acsr), send_email (mail), send_newsletter
+ * (nlsd), send_notification (push), convert (conv), respond (resp), check_answer (cond).
  */
 export type TicketAction =
     | {
         /** Set the access group of a user. Answers the SUCCESS text the grant returns. */
-        act: 'acsg';
+        act: 'set_access_group' | 'acsg';
         exe: {
             /** 1 ~ 99, or "admin", or a reference that gives one when the action runs, such as "${placeholder[GROUP]}". */
             group: number | 'admin' | `${string}\${${string}}${string}`;
@@ -1297,7 +1304,7 @@ export type TicketAction =
     }
     | {
         /** Grant private access to a record. Answers the SUCCESS text the grant returns. */
-        act: 'acsr';
+        act: 'grant_record_access' | 'acsr';
         exe: {
             /** A record ID, not a unique ID. */
             record_id: string;
@@ -1310,7 +1317,7 @@ export type TicketAction =
     }
     | {
         /** Post a record. Everything but `user_id` is the payload postRecord() sends, so the same rules apply. One record in the project can have a `unique_id` at a time: a post with a unique ID that a record already has is refused ('Unique ID "<id>" is already taken.', ACTION_FAILED) and the chain stops there, so a repeated webhook adds no second record. It never updates the record; `record_id` (the record ID or the unique ID) does. Answers the record (RecordData). */
-        act: 'pstr';
+        act: 'post_record' | 'pstr';
         exe: {
             table: string | {
                 name: string;
@@ -1350,7 +1357,7 @@ export type TicketAction =
          *   ACTION_FAILED, `detail: { code: 'NOT_EXISTS' }`, and is not retried.
          * - A ticket has no key to open a private record with, so there is no `private_key`.
          */
-        act: 'getr';
+        act: 'get_records' | 'getr';
         exe: {
             /** One record, by its record ID. */
             record_id?: string;
@@ -1394,7 +1401,7 @@ export type TicketAction =
     }
     | {
         /** HTTP request with a nested chain on its response. Answers the whole response: { status, headers, body }. */
-        act: 'req';
+        act: 'request' | 'req';
         exe: {
             /**
              * http:// or https:// with a hostname, such as "https://api.example.com/orders/${body[id]}".
@@ -1492,7 +1499,7 @@ export type TicketAction =
          * the project, no address, or an address that is not verified). That is a success: the
          * chain goes on and no e-mail send is counted.
          */
-        act: 'mail';
+        act: 'send_email' | 'mail';
         exe: {
             /** The template's ID, as the Custom tab and the upload reply show it. Literal; it must be stored when the ticket is registered. */
             template: string;
@@ -1530,7 +1537,7 @@ export type TicketAction =
          * group, the way an e-mailed newsletter goes out (one e-mail send per subscriber, same gates).
          * Answers "SUCCESS: Newsletter sent to the subscribers of <group>."
          */
-        act: 'nlsd';
+        act: 'send_newsletter' | 'nlsd';
         exe: {
             /** "public", "authorized", a number from 2 to 99, or a named group. Literal. */
             group: 'public' | 'authorized' | number | string;
@@ -1548,7 +1555,7 @@ export type TicketAction =
          * receipt: a user with no registered device gets nothing, and that is not a failure.
          * Answers "SUCCESS: Notification queued."
          */
-        act: 'push';
+        act: 'send_notification' | 'push';
         exe: {
             /** One user ID, a list of them, or a reference that gives either, such as "${placeholder[BUYER]}". */
             user_id: string | string[];
@@ -1568,7 +1575,7 @@ export type TicketAction =
          * convert fails the action with ACTION_FAILED (detail code INVALID_PARAMETER); the message never
          * holds the value. Never retried.
          */
-        act: 'conv';
+        act: 'convert' | 'conv';
         exe: {
             /** Any JSON, templated: a value that is one whole reference keeps its type. Required (null is a value). */
             value: any;
@@ -1590,7 +1597,7 @@ export type TicketAction =
          * on a path that already answered is refused at registration, and ALREADY_RESPONDED when
          * it runs. consumeTicket() resolves with the body (or the receipt), whatever the status.
          */
-        act: 'resp';
+        act: 'respond' | 'resp';
         exe: {
             /** The HTTP status, 100 to 599, or a reference. Default 200. An error status is still an answer, not a failure. */
             status?: number | string;
@@ -1616,7 +1623,7 @@ export type TicketAction =
          * CONDITION_FAILED (the enclosing action's `err` chain runs). Answers nothing. Inside a
          * Then chain only.
          */
-        act: 'cond';
+        act: 'check_answer' | 'cond';
         exe: {
             /**
              * Rows on the answer of the action whose Then chain this Condition is in, whatever its shape: a key is
@@ -1754,7 +1761,7 @@ export type TicketError = {
     /** Human readable, one sentence. */
     message: string;
     stage: 'ticket' | 'condition' | 'action';
-    /** Only when stage is "action": the action that failed and its place in the chain, such as "actions[1].err[0]". */
+    /** Only when stage is "action": the action that failed (`act` is its short code, such as "pstr") and its place in the chain, such as "actions[1].err[0]". */
     action?: { act: TicketAction['act']; path: string };
     /**
      * Code specific, JSON safe. For example { expired_at } on TICKET_EXPIRED, and { field, keys }
