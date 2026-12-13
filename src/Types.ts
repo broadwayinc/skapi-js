@@ -1090,7 +1090,8 @@ export type TicketSignatureCondition = {
     /**
      * The name of a Secret Key of the project, never the secret itself. Must exist at
      * registration. It is only used to verify the signature: no action sends it, and its
-     * Destinations do not limit the ticket's req actions.
+     * Destinations do not limit the ticket's req actions. forwardRequest() can still send a
+     * Secret Key, so give this one the Destination https://never.invalid.
      */
     secretName: string;
     /** The request header carrying the signature. Case-insensitive. Up to 256 characters. */
@@ -1247,7 +1248,7 @@ export type TicketResponseCondition = Pick<TicketCondition, 'headers' | 'user' |
  * | `${record_access}` | The record ID the condition's `record_access` names. Signed requests only. |
  * | `${response}`, `${response[key]}` | The answer of the enclosing action, in its Then chain (`actions`) and the `err` chains inside it: the record a pstr posted, the response of a req ({ status, headers, body }), the SUCCESS text of acsg, acsr, mail and nlsd. |
  * | `${error}`, `${error[key]}` | In an `err` chain, the failure: `code`, `message`, `detail`, `action` (the act) and `path`. |
- * | `${ticket}`, `${ticket[key]}` | This consumption: `id`, `service`, `owner`, `consume_id`, `timestamp` and `hash`. |
+ * | `${ticket}`, `${ticket[key]}` | This consumption: `id`, `service`, `owner`, `consume_id`, `timestamp` and `hash`. `${ticket[now]}` is the time the value is filled in, in ms like `timestamp`, also in a run that goes on later. |
  * | `${CLIENT_SECRET}` | Reserved. See `secretName` on the req action. |
  *
  * Registration refuses anything else inside `${ }` (an unknown root such as `${id}`, keys under
