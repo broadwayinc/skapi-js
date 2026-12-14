@@ -1595,7 +1595,8 @@ export type TicketAction =
         /**
          * Respond: answers the consumer now, then stops or goes on. One per run: a second Respond
          * on a path that already answered is refused at registration, and ALREADY_RESPONDED when
-         * it runs. consumeTicket() resolves with the body (or the receipt), whatever the status.
+         * it runs. consumeTicket() resolves with the body (or the receipt) when the status is below
+     * 400, and rejects with a SkapiError at 400 or higher.
          */
         act: 'respond' | 'resp';
         exe: {

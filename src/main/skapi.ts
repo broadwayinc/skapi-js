@@ -2015,7 +2015,8 @@ export default class Skapi {
 	 * as the query string, and a signed-in consumption (`auth: true`) to `/tpa/`, which is POST only.
 	 *
 	 * Resolves with the receipt (TicketReceipt: ticket_id, consume_id, user_id, is_test, timestamp, hash),
-	 * or with the body a Respond action of the ticket answered, as sent and whatever its status. `T` names that body.
+	 * or with the body a Respond action of the ticket answered, as sent, when its status is below 400.
+	 * A Respond status of 400 or higher rejects with a SkapiError, as any error status does. `T` names that body.
 	 *
 	 * A failed consumption rejects with a SkapiError: `err.code` is the ticket error code and
 	 * `err.cause` the flat TicketError body (`err.cause.stage`, `err.cause.action`, `err.cause.detail`).

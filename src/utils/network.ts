@@ -61,6 +61,24 @@ function rateLimitWaitMs(retryDelayMs: number, attempt: number): number {
     return base + jitter;
 }
 
+// A 429 whose body is a JSON error with a code of its own is the server's answer, not
+// throttling: a ticket's TICKET_BUSY ({code, message, stage, detail}) is one. Such a 429 is
+// rejected like any other error body, so the caller gets its code, message and cause (2.9.3;
+// it used to be RATE_LIMITED). A 429 with Retry-After is still waited out and retried, and a
+// 429 with neither (the gateway's throttling) still fails with RATE_LIMITED.
+function hasOwnErrorCode(xhr: XMLHttpRequest, opt: any): boolean {
+    if (opt.responseType && opt.responseType !== 'text') {
+        return false;
+    }
+    try {
+        let body = JSON.parse(xhr.responseText);
+        return !!body && typeof body === 'object' && typeof body.code === 'string' && body.code.trim() !== '';
+    }
+    catch (err) {
+        return false;
+    }
+}
+
 function rateLimitExhausted(what: string): SkapiError {
     return new SkapiError(`Too many requests: ${what} still answered 429 after ${RATE_LIMIT_MAX_RETRIES} retries.`, { code: 'TOO_MANY_REQUESTS' });
 }
@@ -1097,8 +1115,9 @@ function _fetch(url: string, opt: any, progress?: ProgressCallback, attempt = 0,
                     }
                 }
 
-                else if (xhr.status === 429) {
-                    // too many requests
+                else if (xhr.status === 429 && (getRetryDelayMs(xhr.getResponseHeader('Retry-After')) !== null || !hasOwnErrorCode(xhr, opt))) {
+                    // too many requests (a 429 with an error code of its own, such as a
+                    // ticket's TICKET_BUSY, goes on to the error body handling below)
                     let retryAfter = xhr.getResponseHeader('Retry-After');
                     let retryDelayMs = getRetryDelayMs(retryAfter);
                     if (retryDelayMs !== null) {
