@@ -1,6 +1,6 @@
 {
   "name": "skapi-js",
-  "version": "2.9.3",
+  "version": "2.9.4",
   "description": "Serverless Backend API for Web Developers.",
   "main": "dist/skapi.cjs",
   "browser": "dist/skapi.browser.mjs",

@@ -1256,7 +1256,7 @@ export type TicketResponseCondition = Pick<TicketCondition, 'headers' | 'user' |
  * | `${user}`, `${user[key]}` | The signed-in user's attributes. Signed requests only. |
  * | `${ip}`, `${user_agent}`, `${method}` | The caller's IP address, User-Agent and HTTP method. |
  * | `${record_access}` | The record ID the condition's `record_access` names. Signed requests only. |
- * | `${response}`, `${response[key]}` | The answer of the enclosing action, in its Then chain (`actions`) and the `err` chains inside it: the record a pstr posted, the response of a req ({ status, headers, body }), the converted value of a conv, the SUCCESS text of acsg, acsr, mail and nlsd. |
+ * | `${response}`, `${response[key]}` | The answer of the enclosing action, in its Then chain (`actions`) and the `err` chains inside it: the record a pstr posted, the response of a req ({ status, headers, body }), the converted value of a conv, `{ result }` of a calc, the SUCCESS text of acsg, acsr, mail and nlsd. |
  * | `${error}`, `${error[key]}` | In an `err` chain, the failure: `code`, `message`, `detail`, `action` (the act, as its short code) and `path`. |
  * | `${ticket}`, `${ticket[key]}` | This consumption: `id`, `service`, `owner`, `consume_id`, `timestamp` and `hash`. `${ticket[now]}` is the time the value is filled in, in ms like `timestamp`, also in a run that goes on later. |
  * | `${CLIENT_SECRET}` | Reserved. See `secretName` on the req action. |
@@ -1272,7 +1272,7 @@ export type TicketResponseCondition = Pick<TicketCondition, 'headers' | 'user' |
  * on a request that is not signed in. Its `err` chain runs and the consumption stops.
  *
  * Every action but resp and cond answers something (the record, the response as { status, headers, body }, a SUCCESS
- * text, the converted value of a conv) and may carry a Then chain (`actions`, reading the answer as `${response}`). A Condition
+ * text, the converted value of a conv, `{ result }` of a calc) and may carry a Then chain (`actions`, reading the answer as `${response}`). A Condition
  * action in that chain checks the answer: its `response` rows read it whole (key "") or by key,
  * whatever its shape. `retry: true` on acsg, acsr, pstr, getr, req, mail, nlsd and push tries a failure again,
  * up to 3 more times, 1, 2 and 4 seconds apart, while the time budget holds them; never for a
@@ -1285,7 +1285,7 @@ export type TicketResponseCondition = Pick<TicketCondition, 'headers' | 'user' |
  * short code when a ticket is sent to it directly; the skapi.com dashboard and the MCP server
  * take either and show the readable name. Names: request (req), post_record (pstr), get_records
  * (getr), set_access_group (acsg), grant_record_access (acsr), send_email (mail), send_newsletter
- * (nlsd), send_notification (push), convert (conv), respond (resp), check_answer (cond).
+ * (nlsd), send_notification (push), convert (conv), calculate (calc), respond (resp), check_answer (cond).
  */
 export type TicketAction =
     | {
@@ -1587,6 +1587,41 @@ export type TicketAction =
              * parsed, and a value already parsed (such as ${body} or ${response[body]}) is answered as it is. "json_text": the value as compact JSON text.
              */
             to: 'base64' | 'base64url' | 'text_from_base64' | 'text_from_base64url' | 'value_from_json' | 'json_text';
+            actions?: TicketAction[];
+        };
+        err?: TicketAction[];
+    }
+    | {
+        /**
+         * Calculate: arithmetic on numbers, number text and dates. Answers `{ result: number }`, read
+         * as `${response[result]}` in its Then chain; a Check answer row on the key "result" compares
+         * it as a number. Values are read loosely: numbers; true and false as 1 and 0; null and empty
+         * text as 0; text holding a number ("42", " -3.5 ", "1e3", "1,234.50"); an ISO 8601 date or
+         * time as milliseconds since the epoch (UTC when it names no zone), to compare with
+         * `${ticket[now]}` or a record's `uploaded`. A list is spread into its members, so "add" sums
+         * one. The arithmetic is decimal (0.1 + 0.2 is 0.3), and a whole result is a whole number.
+         * An object, other text, a division by zero or a result too large fails the action with
+         * ACTION_FAILED (detail code INVALID_PARAMETER); the message names the value's place
+         * (`values[1]`), never the value. Never retried.
+         */
+        act: 'calculate' | 'calc';
+        exe: {
+            /**
+             * Literal. "add": the sum. "subtract": the first value minus the others. "multiply".
+             * "divide": the first value divided by the others. "remainder": what is left after
+             * dividing, with the sign of the first value (like JavaScript's %). "min", "max".
+             * "abs", "floor", "ceil": one value. "round": a value and, if you like, the number of
+             * decimal places (negative rounds to tens, hundreds...); halves round away from zero
+             * (2.5 is 3, -2.5 is -3). Also accepted, and stored as the name: "+", "-", "*", "/",
+             * "%", "sum", "mod", "modulo", "minimum", "maximum", "ceiling".
+             */
+            op: 'add' | 'subtract' | 'multiply' | 'divide' | 'remainder' | 'min' | 'max' | 'abs' | 'round' | 'floor' | 'ceil' | '+' | '-' | '*' | '/' | '%' | 'sum' | 'mod' | 'modulo' | 'minimum' | 'maximum' | 'ceiling';
+            /**
+             * The values: a list, or one value. Each is written out or a reference, templated: a value
+             * that is one whole reference keeps its type, and a list it gives is spread. A value written
+             * out must read as a number when the ticket is registered.
+             */
+            values: any;
             actions?: TicketAction[];
         };
         err?: TicketAction[];
