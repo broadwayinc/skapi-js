@@ -151,6 +151,9 @@ if (win) {
             private _url: string = '';
             private _headers: Record<string, string> = {};
             private _aborted: boolean = false;
+            // the response's headers, kept so getResponseHeader() answers as a browser does
+            // (the SDK reads Retry-After from a 429 and Content-Type from answers)
+            private _responseHeaders: Headers | null = null;
 
             open(method: string, url: string) {
                 this._method = method;
@@ -163,7 +166,14 @@ if (win) {
             }
 
             getResponseHeader(name: string): string | null {
-                return null; // Simplified implementation
+                return this._responseHeaders ? this._responseHeaders.get(name) : null;
+            }
+
+            getAllResponseHeaders(): string {
+                if (!this._responseHeaders) return '';
+                let all = '';
+                this._responseHeaders.forEach((value, key) => { all += `${key}: ${value}\r\n`; });
+                return all;
             }
 
             abort() {
@@ -189,6 +199,7 @@ if (win) {
                         
                         this.status = response.status;
                         this.statusText = response.statusText;
+                        this._responseHeaders = response.headers;
                         this.responseURL = response.url;
                         this.readyState = 4;
 

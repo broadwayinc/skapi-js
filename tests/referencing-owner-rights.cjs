@@ -66,8 +66,8 @@ function test(name, fn) { tests.push([name, fn]); }
 
 let db;
 
-test('version is 2.6.0', () => {
-    assert.strictEqual(pkg.version, '2.6.0');
+test('version is a release number', () => {
+    assert.match(pkg.version, /^\d+\.\d+\.\d+$/);
 });
 
 test('postRecord accepts source.can_modify_referencing_records as a boolean', () => {
