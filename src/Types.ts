@@ -1583,8 +1583,8 @@ export type TicketAction =
              * Literal. "base64" | "base64url": the value as UTF-8 text, encoded (base64url: URL-safe, no
              * padding); a value that is not text is written as compact JSON text first.
              * "text_from_base64" | "text_from_base64url": the text a base64 value holds (padding optional,
-             * whitespace ignored; it must be UTF-8 text). "value_from_json": the value a JSON text holds (the
-             * value must be text). "json_text": the value as compact JSON text.
+             * whitespace ignored; it must be UTF-8 text). "value_from_json": the value a JSON text holds; only text is
+             * parsed, and a value already parsed (such as ${body} or ${response[body]}) is answered as it is. "json_text": the value as compact JSON text.
              */
             to: 'base64' | 'base64url' | 'text_from_base64' | 'text_from_base64url' | 'value_from_json' | 'json_text';
             actions?: TicketAction[];
