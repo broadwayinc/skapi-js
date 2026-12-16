@@ -1494,8 +1494,10 @@ export type TicketAction =
             /** Query string. */
             params?: { [key: string]: any };
             /**
-             * Seconds each HTTP call of this request may take, 1 to 25, written out. Default 10.
-             * A run has 25 seconds in all, so a call never waits longer than the run has left.
+             * Seconds each HTTP call of this request may take, 1 to 300, written out. Default 10.
+             * A run a caller waits on has 25 seconds in all; a run in the background (an event run,
+             * a call that waited in line, the rest of a chain after a Respond) has 300. A call never
+             * waits longer than the run has left.
              * A call that takes longer fails with REQUEST_FAILED, `detail: { reason: 'timeout' }`.
              */
             timeout?: number;

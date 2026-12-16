@@ -2068,6 +2068,9 @@ async function dispatchForwardRequest(
 	// callbacks are this client's, they are not part of the request and must not be
 	// sent anywhere.
 	let onStream = params?.onStream;
+	// Whether the caller left `notify` out. Read before validation, which turns a missing
+	// flag into nothing and an explicit one into true or false. See the default below.
+	let notifyLeftOut = params?.notify === undefined;
 	let latency = typeof params.poll === 'number' ? params.poll : params.poll ? 1000 : 0;
 	delete params.poll;
 
@@ -2211,6 +2214,15 @@ async function dispatchForwardRequest(
 
 	await this.__connection;
 	let auth = !!this.__user;
+
+	// Status push is on by default (2.9.6) for a queued request of a signed-in user: the
+	// caller named a queue, or `poll` or `stream` minted one above. An explicit `notify`
+	// (true or false) is sent as given. With no user there is no connection to push to,
+	// so nothing is added. The server's reply still decides: only `notify: true` in it
+	// slows the poll down, so a server that ignores the flag polls as before.
+	if (notifyLeftOut && auth && params.queue) {
+		params.notify = true;
+	}
 
 	let req_prom = () => {
 		return request
@@ -2534,7 +2546,7 @@ export async function forwardRequest(
 		/** The owner of `service`. Only meaningful alongside it. */
 		owner?: string;
 		poll?: number; // enable polling with specified latency in ms, 1000 or more (MIN_POLL_INTERVAL_MS). 0 does not poll.
-		queue?: string; // optional queue name to distinguish requests with same url and method. Only effective when polling is enabled. Requests with the same url, method and queue will be handled sequentially on the server side.
+		queue?: string; // optional queue name. Requests on one queue are run one at a time on the server side. The name is shared by every user of the project, so put the user's id in it (user_id + '-images') for a queue per user. With poll and no queue each request gets its own queue.
 		expires?: number; // optional history expiration time in seconds after it's resolved.
 		/** Relay the destination's response incrementally instead of buffering it. The
 		 *  text is appended to storage as it arrives and read back through `onStream`;
@@ -2558,8 +2570,9 @@ export async function forwardRequest(
 		 *  connections, and the returned poll then reads the request only when one names it
 		 *  (plus a heartbeat every minute) instead of at every interval. Needs a signed-in
 		 *  user and a queue. Purely an accelerator: with no socket, no frames, or a server
-		 *  that does not support it, the poll runs at its normal interval. See
-		 *  onRequestStatus to hear about requests you hold no poll for. */
+		 *  that does not support it, the poll runs at its normal interval. On by default
+		 *  (2.9.6) when a user is signed in and the request is queued; false turns it
+		 *  off. See onRequestStatus to hear about requests you hold no poll for. */
 		notify?: boolean;
 		/** Called with each piece of relayed text as it arrives, in order, with the
 		 *  sequence number it was stored under. Its PRESENCE is what makes polling read
@@ -2724,7 +2737,7 @@ export async function clientSecretRequest(params: {
 	data?: { [key: string]: any };
 	params?: { [key: string]: string };
 	poll?: number; // enable polling with specified latency in ms, 1000 or more (MIN_POLL_INTERVAL_MS). 0 does not poll.
-	queue?: string; // optional queue name to distinguish requests with same url and method. Only effective when polling is enabled. Requests with the same url, method and queue will be handled sequentially on the server side.
+	queue?: string; // optional queue name. Requests on one queue are run one at a time on the server side. The name is shared by every user of the project, so put the user's id in it (user_id + '-images') for a queue per user. With poll and no queue each request gets its own queue.
 	expires?: number; // optional history expiration time in seconds after it's resolved.
 	/** Relay the destination's response incrementally instead of buffering it. The
 	 *  text is appended to storage as it arrives and read back through `onStream`;
@@ -2748,8 +2761,9 @@ export async function clientSecretRequest(params: {
 	 *  connections, and the returned poll then reads the request only when one names it
 	 *  (plus a heartbeat every minute) instead of at every interval. Needs a signed-in
 	 *  user and a queue. Purely an accelerator: with no socket, no frames, or a server
-	 *  that does not support it, the poll runs at its normal interval. See
-	 *  onRequestStatus to hear about requests you hold no poll for. */
+	 *  that does not support it, the poll runs at its normal interval. On by default
+	 *  (2.9.6) when a user is signed in and the request is queued; false turns it
+	 *  off. See onRequestStatus to hear about requests you hold no poll for. */
 	notify?: boolean;
 	/** Called with each piece of relayed text as it arrives, in order, with the
 	 *  sequence number it was stored under. Its PRESENCE is what makes polling read
