@@ -1529,43 +1529,6 @@ function encryptionView(rawConfig: any, validated: any): any {
     return Object.assign({}, rawConfig, { table: (validated as any).table });
 }
 
-/**
- * Refuse a database READ from a session with no signed-in user when the project
- * says users must sign in.
- *
- * Applies to getRecords() only. The metadata listings (getTables, getTags,
- * getIndexes, getUniqueId) ran through this too from September 2026 until
- * 2.2.17, when the gate was removed on both the SDK and the backend (owner
- * decision, 2026-10-23): they answer any caller that knows the project id.
- *
- * `require_login` is set by the project owner and arrives on the unauthenticated
- * connection response, so this can be decided before any credential exists.
- * Enforced only when the flag is PRESENT and exactly `true`: a project that has
- * never set it, or whose connection has not resolved, behaves as it always did.
- *
- * This is a GUARD RAIL, not a security boundary, and it matters that the
- * difference is understood. The backend still serves access-group-0 records to
- * any unauthenticated caller - `check_rec_access` returns immediately for group
- * "00" and never consults this flag - so anyone who bypasses the SDK still reads
- * them. What this buys is that an app built on skapi-js stops leaking public
- * records through a signed-out page by accident. Data that must not be readable
- * without an account has to not be in group 0.
- *
- * The message and code deliberately avoid every phrase the BunnyQuery MCP
- * classifies as an auth failure ("authentication required", "valid Bearer
- * token", "User login is required."), because a match there becomes an HTTP 401
- * that its polling worker reads as an auth outage and stops indexing chains on.
- */
-async function requireLoginGate(this: any, method: string): Promise<void> {
-	await this.__connection;
-	if (this.__user) return;
-	if ((this.connection as any)?.opt?.require_login !== true) return;
-	throw new SkapiError(
-		`This project requires users to sign in before reading its database, so "${method}" is not available to a signed-out visitor.`,
-		{ code: 'REQUIRE_LOGIN' },
-	);
-}
-
 // table: '<name>' in getRecords() / deleteRecords() is deprecated (2.2.35): it still reads and deletes the
 // public records of that table, and says so once per page load (or Node process).
 let warnedStringTable = false;
@@ -1829,7 +1792,6 @@ function keepPagePrivateKey(query: Record<string, any>, reference_id: string, fe
 
 export async function getRecords(query: GetRecordQuery & { private_key?: string; }, fetchOptions?: FetchOptions): Promise<DatabaseResponse<RecordData>> {
     await this.__connection;
-    await requireLoginGate.call(this, 'getRecords');
 
     let q = await getQuery.bind(this)(query);
     let is_reference_fetch = q.is_reference_fetch;

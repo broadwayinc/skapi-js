@@ -935,10 +935,9 @@ export type ConnectionInfo = {
         prevent_inquiry: boolean;
         prevent_anonymous: boolean;
         /**
-         * When true, the SDK refuses database READS from a signed-out visitor
-         * (getRecords, getTables, getTags, getIndexes, getUniqueId) with code
-         * 'REQUIRE_LOGIN'. Unrelated to `prevent_anonymous`, which governs
-         * anonymous record WRITES. Defaults to true.
+         * BunnyQuery: whether the embeddable chat asks a visitor to sign in first.
+         * The SDK does not act on it: public records are readable by everyone.
+         * Unrelated to `prevent_anonymous`, which governs anonymous record WRITES.
          */
         require_login?: boolean;
         /**

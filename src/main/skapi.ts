@@ -1287,9 +1287,7 @@ export default class Skapi {
 	 * are lexicographic. An 'ends with' search returns its matches in the
 	 * order of the unique ID read from its last character backwards.
 	 *
-	 * Served to any caller that knows the project id, signed in or not: the
-	 * project's `require_login` setting does not apply to this listing (it did
-	 * from September 2026 until 2.2.17).
+	 * Served to any caller that knows the project id, signed in or not.
 	 * Called with no `unique_id` it enumerates every unique ID in the project.
 	 *
 	 * The listing is NOT filtered by access group: a row is keyed by the
@@ -2556,9 +2554,7 @@ export default class Skapi {
 	 * match you want. Omit the key to get the default: an explicit undefined
 	 * or null `condition` is rejected with INVALID_PARAMETER.
 	 *
-	 * Served to any caller that knows the project id, signed in or not: the
-	 * project's `require_login` setting does not apply to this listing (it did
-	 * from September 2026 until 2.2.17).
+	 * Served to any caller that knows the project id, signed in or not.
 	 *
 	 * Table NAMES are never filtered: every table in the project is listed,
 	 * whatever access group the records inside it live in. The per access
@@ -2635,9 +2631,7 @@ export default class Skapi {
 	 * key to get the default: an explicit undefined or null condition is
 	 * rejected with INVALID_PARAMETER.
 	 *
-	 * Served to any caller that knows the project id, signed in or not: the
-	 * project's `require_login` setting does not apply to this listing (it did
-	 * from September 2026 until 2.2.17).
+	 * Served to any caller that knows the project id, signed in or not.
 	 *
 	 * The listing is NOT filtered by access group, for any caller. A stored
 	 * index row is keyed by table and index name with the access group left
@@ -2720,9 +2714,7 @@ export default class Skapi {
 	 * key to get the default: an explicit undefined or null `condition` is
 	 * rejected with INVALID_PARAMETER.
 	 *
-	 * Served to any caller that knows the project id, signed in or not: the
-	 * project's `require_login` setting does not apply to this listing (it did
-	 * from September 2026 until 2.2.17).
+	 * Served to any caller that knows the project id, signed in or not.
 	 *
 	 * The listing is NOT filtered by access group, for any caller. A stored
 	 * tag row is keyed by tag and table name with the access group left out
