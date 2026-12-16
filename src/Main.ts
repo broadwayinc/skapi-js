@@ -18,6 +18,7 @@ export type {
     RTCMediaOption,
     RTCMediaSource,
     RTCScreenOption,
+    RTCEncodingChange,
     RTCEncodingOption,
     RTCChannelOption,
     RTCShareOptions,

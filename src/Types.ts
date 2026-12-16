@@ -50,6 +50,26 @@ export type RTCEncodingOption = {
     };
 };
 
+/**
+ * What setEncoding() changes during a call: the limits of RTCEncodingOption without the codecs, which are
+ * agreed when the call starts. A limit left out stays as it is, null takes it off. `active: false` stops
+ * sending the tracks without taking them off the call; true goes on.
+ */
+export type RTCEncodingChange = {
+    video?: {
+        active?: boolean;
+        maxBitrate?: number | null; // bits per second
+        maxFramerate?: number | null;
+        scaleResolutionDownBy?: number | null; // 2 sends half the width and height
+        priority?: 'very-low' | 'low' | 'medium' | 'high' | null;
+    };
+    audio?: {
+        active?: boolean;
+        maxBitrate?: number | null; // bits per second
+        priority?: 'very-low' | 'low' | 'medium' | 'high' | null;
+    };
+};
+
 /** A data channel to open: a preset name, or RTCDataChannelInit with `protocol` as its label. */
 export type RTCChannelOption = RTCDataChannelInit | 'default' | 'text-chat' | 'file-transfer' | 'video-chat' | 'voice-chat' | 'gaming';
 
@@ -112,6 +132,8 @@ export type RTCResolved = {
     replace: (what: RTCMediaSource | MediaStreamTrack, track: MediaStreamTrack) => Promise<void>;
     /** Pauses or resumes what is sent: `audio` the microphone, `video` the camera and other video, `screen` the screen. true pauses, false resumes, omitted leaves it. */
     mute: (what: { audio?: boolean; video?: boolean; screen?: boolean; }) => void;
+    /** Changes the quality of what is sent, during the call and without a new negotiation: of every track, or of one source or one track (`what`). What the call started with in `encoding` stays, under the change. */
+    setEncoding: (encoding: RTCEncodingChange, what?: RTCMediaSource | MediaStreamTrack) => Promise<void>;
     /** Opens a data channel during the call. */
     addChannel: (protocol: string, init?: RTCDataChannelInit) => RTCDataChannel;
     /** Sends a file straight to the other side, in order, over a reliable data channel the SDK opens itself. Resolves once the other side has the whole file; it gets 'fileprogress' events and then a 'file' event holding the File. */

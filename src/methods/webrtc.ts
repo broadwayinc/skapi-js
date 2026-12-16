@@ -1,5 +1,5 @@
 import SkapiError from "../main/error";
-import { RTCResolved, RTCEvent, RTCConnectorParams, RTCReceiverParams, WebSocketMessage, RTCConnector, RTCEncodingOption, RTCChannelOption, RTCShareOptions, RTCMediaSource, RTCFileInfo, RTCSendFileOptions } from "../Types";
+import { RTCResolved, RTCEvent, RTCConnectorParams, RTCReceiverParams, WebSocketMessage, RTCConnector, RTCEncodingOption, RTCEncodingChange, RTCChannelOption, RTCShareOptions, RTCMediaSource, RTCFileInfo, RTCSendFileOptions } from "../Types";
 import { extractFormData } from "../utils/utils";
 import validator from "../utils/validator";
 import { requestIceServers, peekIceServers } from "./realtime";
@@ -29,6 +29,7 @@ type PeerState = {
     cleanup: Map<MediaStreamTrack, () => void>;
     remoteSources: { [mid: string]: string }; // what the other side says its tracks are, by transceiver mid
     encoding: RTCEncodingOption | null;
+    trackEncoding: Map<string | MediaStreamTrack, any>; // setEncoding() for one source or one track, over `encoding`
     receive: { audio?: boolean; video?: boolean } | null; // the answering side's `receive`, applied once the offer is set: a transceiver made before that would not be matched with the offer's
     callId: string | null; // the call's name in every signal, the same on both sides: a signal from a connection id this side has never seen still finds its call
     peerCid: string; // the other side's connection id as of its last signal, where this side's signals go; the key of this entry until its socket reconnected and the server gave it another
@@ -455,6 +456,7 @@ function newState(key: string, polite: boolean, meta: Record<string, any>, encod
         cleanup: new Map(),
         remoteSources: {},
         encoding,
+        trackEncoding: new Map(),
         receive: null,
         callId: null,
         peerCid: key,
@@ -643,6 +645,7 @@ function removeLocalTrack(cid: string, track: MediaStreamTrack, stop: boolean, e
     st.wires.delete(track);
     st.media.removeTrack(track);
     st.sources.delete(track);
+    st.trackEncoding.delete(track); // what was set for a source by name stays, for the next track of that source
     if (stop) {
         track.stop();
     }
@@ -715,33 +718,86 @@ function applyCodecPreferences(cid: string) {
     }
 }
 
-/** `encoding.<kind>` limits on every sender of the kind. Sender parameters exist once a local description is set, so this runs after each one and is a no-op before. */
-function applyEncodingParameters(cid: string) {
+const ENCODING_LIMITS = ['maxBitrate', 'maxFramerate', 'scaleResolutionDownBy', 'priority', 'active'];
+
+/** What `setEncoding()` takes: the limits of `encoding`, each optional, null to take one off, and `active`. */
+function checkEncodingChange(encoding: any): RTCEncodingChange {
+    if (!isPlainObject(encoding)) {
+        throw invalid('setEncoding() takes { video, audio }.');
+    }
+    const out: any = {};
+    for (const kind of ['video', 'audio']) {
+        const e = encoding[kind];
+        if (e === undefined) {
+            continue;
+        }
+        if (!isPlainObject(e)) {
+            throw invalid(`"encoding.${kind}" should be an object.`);
+        }
+        if (e.codecs !== undefined) {
+            throw invalid(`"encoding.${kind}.codecs" is chosen when the call starts; setEncoding() cannot change it.`);
+        }
+        if (e.active !== undefined && typeof e.active !== 'boolean') {
+            throw invalid(`"encoding.${kind}.active" should be type: <boolean>.`);
+        }
+        const set: any = {};
+        for (const key of ENCODING_LIMITS) {
+            if (e[key] !== undefined && e[key] !== null) {
+                set[key] = e[key];
+            }
+        }
+        checkEncoding({ [kind]: set });
+        out[kind] = {};
+        for (const key of ENCODING_LIMITS) {
+            if (e[key] !== undefined) {
+                out[kind][key] = e[key];
+            }
+        }
+    }
+    return out;
+}
+
+/** `change` over `base`, per kind; a null is kept, since the browser still has to be told to take that limit off. */
+function mergeEncoding(base: any, change: any): any {
+    const out: any = { ...(base || {}) };
+    for (const kind of ['video', 'audio']) {
+        if (change[kind]) {
+            out[kind] = { ...(out[kind] || {}), ...change[kind] };
+        }
+    }
+    return out;
+}
+
+/**
+ * `encoding.<kind>` limits on every sender of the kind, with what setEncoding() said about one source
+ * or one track over them. Sender parameters exist once a local description is set, so this runs after
+ * each one and is a no-op before. Resolves when the browser has taken them all.
+ */
+function applyEncodingParameters(cid: string): Promise<void> {
     const pc = __peerConnection[cid];
     const st = __peerState[cid];
-    if (!pc || !st || !st.encoding) {
-        return;
+    if (!pc || !st || (!st.encoding && !st.trackEncoding.size)) {
+        return Promise.resolve();
     }
+    const pending: Promise<any>[] = [];
     for (const sender of pc.getSenders()) {
         const track = sender.track;
         if (!track) {
             continue;
         }
-        const e: any = st.encoding[track.kind as 'audio' | 'video'];
-        if (!e) {
-            continue;
-        }
+        const kind = track.kind as 'audio' | 'video';
+        const of = (key: any) => { const e = st.trackEncoding.get(key); return (e && e[kind]) || {}; };
+        const e: any = { ...((st.encoding && st.encoding[kind]) || {}), ...of(st.sources.get(track)), ...of(track) };
         const wanted: any = {};
-        for (const key of ['maxBitrate', 'maxFramerate', 'scaleResolutionDownBy']) {
+        for (const key of ENCODING_LIMITS) {
             if (e[key] !== undefined) {
                 wanted[key] = e[key];
             }
         }
-        if (e.priority !== undefined) {
+        if (wanted.priority !== undefined) {
             // `priority` weighs the track in the browser's bandwidth split when the network is short;
             // `networkPriority` is the same wish for the packets' own marking, where the browser supports it
-            wanted.priority = e.priority;
-            wanted.networkPriority = e.priority;
+            wanted.networkPriority = wanted.priority;
         }
         if (!Object.keys(wanted).length) {
             continue;
@@ -751,17 +807,33 @@ function applyEncodingParameters(cid: string) {
         if (!params.encodings || !params.encodings.length) {
             continue;
         }
+        const now: any = params.encodings[0];
+        // a limit taken off: the browser's own default where it has one, no entry where it has none
+        const none: any = { scaleResolutionDownBy: 1, priority: 'low', networkPriority: 'low', active: true };
         let changed = false;
         for (const key in wanted) {
-            if (params.encodings[0][key] !== wanted[key]) {
-                params.encodings[0][key] = wanted[key];
+            if (wanted[key] === null) {
+                if (now[key] === undefined || now[key] === none[key]) {
+                    continue;
+                }
+                if (none[key] === undefined) {
+                    delete now[key];
+                }
+                else {
+                    now[key] = none[key];
+                }
+                changed = true;
+            }
+            else if (now[key] !== wanted[key]) {
+                now[key] = wanted[key];
                 changed = true;
             }
         }
         if (changed) {
-            sender.setParameters(params).catch(err => this.log('setParameters', err));
+            pending.push(sender.setParameters(params).catch(err => this.log('setParameters', err)));
         }
     }
+    return Promise.all(pending).then(() => undefined);
 }
 
 /* ---- data channels ---- */
@@ -1037,6 +1109,35 @@ function armNegotiation(cid: string) {
     };
 }
 
+/**
+ * Chrome stops sending every track of a connection for good when an offer of its own is rolled back,
+ * which is what happens to the polite side when both sides change the call at the same moment (two
+ * people who start to share at once): the other side hears and sees nothing from then on, with no
+ * event and no error. Taking a track off its sender and putting it back starts it again.
+ */
+async function reviveSenders(cid: string) {
+    const pc = __peerConnection[cid];
+    const st = __peerState[cid];
+    if (!pc || !st) {
+        return;
+    }
+    await Promise.all(pc.getSenders().map(async sender => {
+        const track = sender.track;
+        if (!track || track.readyState !== 'live') {
+            return;
+        }
+        try {
+            await sender.replaceTrack(null);
+            if (st.sources.has(track)) { // not when it was taken off the call in that moment
+                await sender.replaceTrack(track);
+            }
+        }
+        catch (err) {
+            this.log('reviveSenders', err);
+        }
+    }));
+}
+
 async function answerOffer(content: any, cid: string) {
     const pc = __peerConnection[cid];
     const st = __peerState[cid];
@@ -1064,6 +1165,9 @@ async function answerOffer(content: any, cid: string) {
     const answer = await pc.createAnswer();
     armNegotiation.call(this, cid); // from here on, a track this side adds is offered to the other side
     await pc.setLocalDescription(answer);
+    if (collision) { // an offer of this side's own was rolled back, also one that was only being set when this one came
+        await reviveSenders.call(this, cid);
+    }
     applyEncodingParameters.call(this, cid);
     await sendSignal.call(this, cid, { sdpanswer: pc.localDescription, sources: localSources(cid) });
     await receiveIceCandidate.call(this, null, cid);
@@ -1390,6 +1494,10 @@ function resolved(cid: string): RTCResolved {
             st.wires.delete(old);
             old.stop();
             st.sources.set(track, source);
+            if (st.trackEncoding.has(old)) {
+                st.trackEncoding.set(track, st.trackEncoding.get(old));
+                st.trackEncoding.delete(old);
+            }
             watchEnd(track);
             applyEncodingParameters.call(self, cid);
         },
@@ -1412,6 +1520,20 @@ function resolved(cid: string): RTCResolved {
                     track.enabled = !what.video;
                 }
             }
+        },
+        setEncoding: async (encoding: RTCEncodingChange, what?: RTCMediaSource | MediaStreamTrack) => {
+            alive();
+            const change = checkEncodingChange(encoding);
+            if (what === undefined || what === null) {
+                st.encoding = mergeEncoding(st.encoding, change);
+            }
+            else {
+                if (typeof what !== 'string' && !isTrack(what)) {
+                    throw invalid('Name a source ("camera", "microphone", "screen", or a name given to share()), or pass a MediaStreamTrack.');
+                }
+                st.trackEncoding.set(what, mergeEncoding(st.trackEncoding.get(what), change));
+            }
+            await applyEncodingParameters.call(self, cid);
         },
         addChannel: (protocol: string, init?: RTCDataChannelInit) => {
             alive();
