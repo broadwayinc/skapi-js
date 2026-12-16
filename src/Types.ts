@@ -1207,7 +1207,8 @@ export type TicketCondition = {
  *   (<alias>@<mail domain>). The project needs an e-mail alias. No `table`. A mail from an
  *   address at the mail domain, or one a program wrote by itself (Auto-Submitted, Precedence
  *   bulk, junk or list) is dropped; so is spam. Limit who can start it with a `body` row on
- *   "from_address": the From the e-mail claims, which a sender can forge.
+ *   "from_address": the From the e-mail claims, which a sender can forge. A `body` row
+ *   "dmarc" = "PASS" keeps out an e-mail whose From fails its domain's DMARC check.
  *
  * The run starts a moment after the event, as a queued run (it counts toward the plan's queued
  * ticket runs), and nothing waits for it: a Respond answers nobody. A new or changed event
@@ -1218,8 +1219,11 @@ export type TicketCondition = {
  *   user_id, table, data, index, tags, ...); for user_created the profile { user_id, email,
  *   email_verified, name, locale, access_group, approved, timestamp, anonymous }; for
  *   email_received the e-mail { from_address, from_name, to, cc, subject, text, date,
- *   message_id, in_reply_to, references, attachments: [{ name, size, type }] } (text is made
- *   from the HTML when the e-mail has no text part; the whole text, never cut). `body` rows
+ *   message_id, in_reply_to, references, attachments: [{ name, size, type }], spf, dkim,
+ *   dmarc, envelope_from } (text is made from the HTML when the e-mail has no text part; the
+ *   whole text, never cut). `spf`, `dkim` and `dmarc` are the receiving server's verdicts as
+ *   text ("PASS", "FAIL", "GRAY", "PROCESSING_FAILED"), or null when there is none;
+ *   `envelope_from` is the SMTP MAIL FROM address, "" when there is none. `body` rows
  *   of the condition filter on it ("data[status]", "table[access_group]", "email_verified",
  *   "from_address").
  * - `${params}`: { event, event_id, time }, and `data_private`, `data_offloaded` or
@@ -1489,6 +1493,12 @@ export type TicketAction =
             data?: any;
             /** Query string. */
             params?: { [key: string]: any };
+            /**
+             * Seconds each HTTP call of this request may take, 1 to 25, written out. Default 10.
+             * A run has 25 seconds in all, so a call never waits longer than the run has left.
+             * A call that takes longer fails with REQUEST_FAILED, `detail: { reason: 'timeout' }`.
+             */
+            timeout?: number;
             /** Legacy. Registration moves these rows to the end of `condition.data`. */
             match?: TicketConditionRow[];
             /** Skapi's own billing rows only. A response check is a Check answer action (cond) in `actions`, whose `response` rows read the answer. */
@@ -1514,6 +1524,10 @@ export type TicketAction =
          *
          * With `to` it answers "SUCCESS: E-mail sent to <address>."
          *
+         * Every e-mail carries the header `Auto-Submitted: auto-replied` when it answers an e-mail
+         * (`in_reply_to` is given, or the ticket runs on email_received), else
+         * `Auto-Submitted: auto-generated`, so a mail program's own auto-reply does not answer it.
+         *
          * With `user_id` the e-mail goes to that user's own verified address, and the answer never
          * holds the address: "SUCCESS: E-mail sent to the user.", or, when nothing was sent,
          * "SUCCESS: No e-mail sent. The user has no verified e-mail address." (no such user in
@@ -1524,7 +1538,13 @@ export type TicketAction =
         exe: {
             /** The template's ID, as the Custom tab and the upload reply show it. Literal; it must be stored when the ticket is registered. */
             template: string;
-            /** The recipient: one address, or a reference that gives one, such as "${user[email]}". An address read from the request ("${body[email]}") lets any caller send this template to any address. Not with `user_id`. */
+            /**
+             * The recipient: one address, or a reference that gives one, such as "${user[email]}". An address read
+             * from the request ("${body[email]}") lets any caller send this template to any address. Not with
+             * `user_id`. Letter case is kept. An address with spaces at either end once filled in fails the
+             * action (ACTION_FAILED, INVALID_PARAMETER: '"to" has spaces around it. Trim the address before it
+             * reaches the ticket.'), and is not retried.
+             */
             to?: string;
             /**
              * The recipient as a user of the project: a user ID, or a reference that gives one, such as
@@ -1547,6 +1567,12 @@ export type TicketAction =
             in_reply_to?: string;
             /** The References header: message IDs separated by spaces, such as "${body[references]} ${body[message_id]}". Templated. The In-Reply-To ID when not given. What is not a message ID is left out. */
             references?: string;
+            /**
+             * The Reply-To: one address, or a reference that gives one. Templated, and checked like `to`
+             * (spaces at either end fail the action). Without it the Reply-To is the project's e-mail
+             * address, the owner's. The From is always the project's alias.
+             */
+            reply_to?: string;
             actions?: TicketAction[];
         };
         err?: TicketAction[];
@@ -1591,8 +1617,9 @@ export type TicketAction =
     }
     | {
         /**
-         * Convert: one value into base64 or JSON text, or back. Answers the converted value, read as
-         * `${response}` in its Then chain (`${response[key]}` for parsed JSON). A value it cannot
+         * Convert: one value into base64 or JSON text, or back, or form text into an object. Answers the
+         * converted value, read as `${response}` in its Then chain (`${response[key]}` for parsed JSON
+         * or a form). A value it cannot
          * convert fails the action with ACTION_FAILED (detail code INVALID_PARAMETER); the message never
          * holds the value. Never retried.
          */
@@ -1606,8 +1633,12 @@ export type TicketAction =
              * "text_from_base64" | "text_from_base64url": the text a base64 value holds (padding optional,
              * whitespace ignored; it must be UTF-8 text). "value_from_json": the value a JSON text holds; only text is
              * parsed, and a value already parsed (such as ${body} or ${response[body]}) is answered as it is. "json_text": the value as compact JSON text.
+             * "value_from_form": the object a form text (application/x-www-form-urlencoded, such as the ${body} of a
+             * form-encoded webhook) holds. "+" is a space; values stay text; a name with bracket keys nests
+             * ("a[b]=1" is { a: { b: "1" } }, "a[0]=x" a list), up to 32 levels; a name given more than once,
+             * or ending in "[]", is a list. The value must be text.
              */
-            to: 'base64' | 'base64url' | 'text_from_base64' | 'text_from_base64url' | 'value_from_json' | 'json_text';
+            to: 'base64' | 'base64url' | 'text_from_base64' | 'text_from_base64url' | 'value_from_json' | 'json_text' | 'value_from_form';
             actions?: TicketAction[];
         };
         err?: TicketAction[];
@@ -1633,10 +1664,13 @@ export type TicketAction =
              * dividing, with the sign of the first value (like JavaScript's %). "min", "max".
              * "abs", "floor", "ceil": one value. "round": a value and, if you like, the number of
              * decimal places (negative rounds to tens, hundreds...); halves round away from zero
-             * (2.5 is 3, -2.5 is -3). Also accepted, and stored as the name: "+", "-", "*", "/",
+             * (2.5 is 3, -2.5 is -3). "count": how many items one list holds (an object: how many
+             * keys); its `values` is that list, written out or one whole reference such as
+             * "${response[list]}" (not inside a list, which would count 1); text, a number, true,
+             * false and null fail. Also accepted, and stored as the name: "+", "-", "*", "/",
              * "%", "sum", "mod", "modulo", "minimum", "maximum", "ceiling".
              */
-            op: 'add' | 'subtract' | 'multiply' | 'divide' | 'remainder' | 'min' | 'max' | 'abs' | 'round' | 'floor' | 'ceil' | '+' | '-' | '*' | '/' | '%' | 'sum' | 'mod' | 'modulo' | 'minimum' | 'maximum' | 'ceiling';
+            op: 'add' | 'subtract' | 'multiply' | 'divide' | 'remainder' | 'min' | 'max' | 'abs' | 'round' | 'floor' | 'ceil' | 'count' | '+' | '-' | '*' | '/' | '%' | 'sum' | 'mod' | 'modulo' | 'minimum' | 'maximum' | 'ceiling';
             /**
              * The values: a list, or one value. Each is written out or a reference, templated: a value
              * that is one whole reference keeps its type, and a list it gives is spread. A value written
