@@ -1190,8 +1190,13 @@ function pollClientSecretResponse(
 	// is taken out of the lane and reads the row at once. Before, the waker was added only
 	// once the poll got its turn, and a frame for a waiting poll was lost.
 	let unholdStatus: (() => void) | null = notify ? holdStatusPush(this) : null;
+	// The server said this request is over (a status frame, or the room's stream-end frame).
+	// From then on the poll reads at its own interval until it has the result: no frame
+	// will follow, so a read that still found the row running must not wait a heartbeat.
+	let over = false;
 	let unwakeStatus: (() => void) | null = notify
-		? addStatusWaker(id, () => {
+		? addStatusWaker(id, (status) => {
+			if (status !== 'pending' && status !== 'running') over = true;
 			if (entry.queued) {
 				if (promote) promote();
 			}
@@ -1309,10 +1314,12 @@ function pollClientSecretResponse(
 			// REALTIME_IDLE_POLL_MS): it is what fills a gap the socket dropped, and it
 			// is the only reader of the row's status, so the request could not settle
 			// without it.
-			if (sink && sink.warm() && within(lastPollAt, REALTIME_IDLE_POLL_MS)) return;
+			if (!woken && !over && sink && sink.warm() && within(lastPollAt, REALTIME_IDLE_POLL_MS)) return;
 			// Status frames are arriving, so this request is read when one names it and
 			// otherwise only as a heartbeat. Never stopped, for the same reasons as above.
-			if (notify && statusPushWarm() && within(lastPollAt, STATUS_PUSH_IDLE_POLL_MS)) return;
+			// A wake is that one read: it must get past both throttles, or the answer to
+			// "this request just finished" is to go on waiting for up to a minute.
+			if (!woken && !over && notify && statusPushWarm() && within(lastPollAt, STATUS_PUSH_IDLE_POLL_MS)) return;
 			// Signed out (logged out, or the refresh was refused): nothing to read with, and
 			// asking for a token now would sign out again on every tick. Waits for a sign in,
 			// then reads on the next tick. Not counted as a failure: a check that sends
@@ -1415,12 +1422,18 @@ function pollClientSecretResponse(
 					// degraded answer. Backing off to the interval is the entire point of
 					// telling the two apart: re-asking now would hammer a table that is
 					// already failing.
-					stalled = more ? stalled + 1 : 0;
+					// A read that ends before the stream's last seq (`final_seq`, when the server
+					// sends one) is the same case: chunk reads can lag the writes by a moment,
+					// and a wake reads within that moment.
+					over = true;
+					let short = envelope && !!onStream && result.status === 'resolved' &&
+						typeof result.final_seq === 'number' && cursor.seq < result.final_seq;
+					stalled = more || short ? stalled + 1 : 0;
 
-					if (more && stalled < STREAM_DEGRADED_RETRIES) {
-						// Terminal, but the last chunk read failed. The row cannot change
-						// again, so the only thing left to wait for is the chunk table
-						// recovering: give it a few ticks before settling without the tail.
+					if ((more || short) && stalled < STREAM_DEGRADED_RETRIES) {
+						// Terminal, but the last chunk read failed or came up short. The row
+						// cannot change again, so the only thing left to wait for is the chunk
+						// table: give it a few ticks before settling without the tail.
 						return;
 					}
 
@@ -1516,7 +1529,10 @@ function pollClientSecretResponse(
 				// If this read still finds the row running (a read racing the write), the
 				// interval simply carries on. One tick at a time, as always: a tick already
 				// in flight is followed by one more the moment it finishes.
-				sink.onEnd(wake);
+				sink.onEnd(() => {
+					over = true;
+					wake();
+				});
 			}
 			if (sink || now) {
 				// Step 1 of the read contract: the history fetch starts AT THE SAME TIME as

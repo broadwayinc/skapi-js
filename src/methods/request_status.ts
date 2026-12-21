@@ -59,7 +59,7 @@ const STATUS_PUSH_LINGER_MS = 10 * 60 * 1000;
 /** How soon to look again for a socket to listen on after the one in use went away. */
 const STATUS_PUSH_REATTACH_MS = 3000;
 
-const wakers: Map<string, Set<() => void>> = new Map();
+const wakers: Map<string, Set<(status: string) => void>> = new Map();
 const listeners: Set<RequestStatusCallback> = new Set();
 
 const push = {
@@ -99,8 +99,8 @@ export function statusPushWarm(): boolean {
 	return push.acked && !!push.socket && push.socket.readyState === 1 && push.frameSeen;
 }
 
-/** Run `wake` whenever a frame names this request. Returns the unregister. */
-export function addStatusWaker(id: string, wake: () => void): () => void {
+/** Run `wake` with the new status whenever a frame names this request. Returns the unregister. */
+export function addStatusWaker(id: string, wake: (status: string) => void): () => void {
 	let key = shortRequestId(id);
 	let set = wakers.get(key);
 	if (!set) {
@@ -180,7 +180,7 @@ function onMessage(ev: any) {
 		if (set) {
 			Array.from(set).forEach((wake) => {
 				try {
-					wake();
+					wake(e.s);
 				} catch (err) {
 					setTimeout(() => { throw err; });
 				}
