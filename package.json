@@ -1,6 +1,6 @@
 {
   "name": "skapi-js",
-  "version": "2.9.7",
+  "version": "2.9.8",
   "description": "Serverless Backend API for Web Developers.",
   "main": "dist/skapi.cjs",
   "browser": "dist/skapi.browser.mjs",
@@ -25,6 +25,7 @@
     "build": "npx tsup && node -e \"require('fs').rmSync('dist/skapi.d.mts',{force:true})\" && node ./src/main/typedoc.js",
     "test:node-imports": "node ./tests/node-import-compatibility.cjs",
     "test:records": "node ./tests/referencing-owner-rights.cjs",
+    "test:unique-ids": "node ./tests/unique-id-cache.cjs",
     "dev": "npx bns 4000"
   },
   "repository": {

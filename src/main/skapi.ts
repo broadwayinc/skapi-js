@@ -1,3 +1,4 @@
+import type { UniqueIdIndex } from '../utils/unique_ids';
 import {
 	DatabaseResponse,
 	Connection,
@@ -269,6 +270,8 @@ export default class Skapi {
 	 * unique_id alone, and never scope it by `this.service` when the call names its own.
 	 */
 	private __my_unique_ids: { [serviceKey: string]: { [unique_id: string]: string } } = {};
+	/** Finds the cached ids of a record, and keeps the cache within the free memory (utils/unique_ids.ts). */
+	private __uniqueIdIndex?: UniqueIdIndex;
 	private __uniqueIdsPersistTimer: ReturnType<typeof setTimeout> | null = null;
 	private userPool: CognitoUserPool | null = null;
 	private __socket: Promise<WebSocket> | null = null;

@@ -1,3 +1,4 @@
+import { getCachedUniqueId, setCachedUniqueId, deleteCachedUniqueId, dropCachedIdsOf, tooLargeToPersist } from '../utils/unique_ids';
 import {
     RecordData,
     Form,
@@ -1428,47 +1429,6 @@ function cacheScope(service?: string, owner?: string): string {
     return `${service || this.service}/${owner || this.owner}`;
 }
 
-function getScopedUniqueId(scope: string, unique_id: string): string | undefined {
-    let bucket = this.__my_unique_ids[scope];
-    return bucket ? bucket[unique_id] : undefined;
-}
-
-function setScopedUniqueId(scope: string, unique_id: string, record_id: string): void {
-    if (!this.__my_unique_ids[scope]) {
-        this.__my_unique_ids[scope] = {};
-    }
-    this.__my_unique_ids[scope][unique_id] = record_id;
-}
-
-function deleteScopedUniqueId(scope: string, unique_id: string): void {
-    if (this.__my_unique_ids[scope]) {
-        delete this.__my_unique_ids[scope][unique_id];
-    }
-}
-
-/**
- * Drop every cached unique_id that maps to `record_id`, except `keep` (its current
- * unique_id, when it has one). The cache only ever gained entries, so after a record's
- * unique_id changed, or the record was deleted, the old unique_id still resolved to it:
- * getRecords({ unique_id: old }) read it and postRecord({ record_id: old }) overwrote it.
- * Dropping an entry is always safe: an id with no entry goes to the backend to resolve.
- * Returns whether anything was dropped.
- */
-function dropStaleUniqueIds(scope: string, record_id: string, keep?: string): boolean {
-    let bucket = this.__my_unique_ids[scope];
-    let dropped = false;
-    if (!bucket || !record_id) {
-        return dropped;
-    }
-    for (let uid of Object.keys(bucket)) {
-        if (bucket[uid] === record_id && uid !== keep) {
-            delete bucket[uid];
-            dropped = true;
-        }
-    }
-    return dropped;
-}
-
 /**
  * Persist one scope of the unique_id cache to sessionStorage (the instance restores it on
  * load, see skapi.ts).
@@ -1492,6 +1452,11 @@ function persistScopedUniqueIds(scope: string): void {
             // Persist ONLY the scope just written, under a key that names both
             // service and owner. Writing the whole map under a service-only key
             // is what let one project's entries be restored into another.
+            if (tooLargeToPersist(this, scope)) {
+                // An older copy would bring back ids dropped since.
+                window.sessionStorage.removeItem(`${scope}:uniqueids`);
+                return;
+            }
             window.sessionStorage.setItem(`${scope}:uniqueids`, JSON.stringify(this.__my_unique_ids[scope] || {}));
         } catch (e) {
             // sessionStorage full/unavailable: keep the in-memory map,
@@ -1562,12 +1527,12 @@ async function getQuery(query, isDel = false) {
             if (isDel) {
                 let changed = false;
                 for (let id of query.unique_id || query.record_id) {
-                    let cachedRec = query.unique_id ? getScopedUniqueId.bind(this)(scope, id) : id;
+                    let cachedRec = query.unique_id ? getCachedUniqueId(this, scope, id) : id;
                     if (query.unique_id && cachedRec) {
-                        deleteScopedUniqueId.bind(this)(scope, id);
+                        deleteCachedUniqueId(this, scope, id);
                         changed = true;
                     }
-                    if (dropStaleUniqueIds.bind(this)(scope, cachedRec)) {
+                    if (dropCachedIdsOf(this, scope, cachedRec)) {
                         changed = true;
                     }
                 }
@@ -1582,14 +1547,14 @@ async function getQuery(query, isDel = false) {
             if (cachedKey) {
                 query.private_key = cachedKey;
             }
-            let cached = getScopedUniqueId.bind(this)(scope, is_reference_fetch);
+            let cached = getCachedUniqueId(this, scope, is_reference_fetch);
             if (isDel) {
                 // Every unique_id the deleted record was known by goes with it, not only
                 // the one named here.
                 if (cached) {
-                    deleteScopedUniqueId.bind(this)(scope, is_reference_fetch);
+                    deleteCachedUniqueId(this, scope, is_reference_fetch);
                 }
-                if (dropStaleUniqueIds.bind(this)(scope, cached || query.record_id) || cached) {
+                if (dropCachedIdsOf(this, scope, cached || query.record_id) || cached) {
                     persistScopedUniqueIds.bind(this)(scope);
                 }
             }
@@ -1843,7 +1808,7 @@ function setupPostRecordConfig(config: PostRecordConfig & { data?: any; }) {
             // pass the value through and let the backend resolve it. Do NOT force
             // alphanumeric, since unique_ids (e.g. "src::folder/file.pdf") contain
             // characters a real record_id never would.
-            let cached = typeof v === 'string' ? getScopedUniqueId.bind(this)(scope, v) : undefined;
+            let cached = typeof v === 'string' ? getCachedUniqueId(this, scope, v) : undefined;
             if (cached) {
                 return cached;
             }
@@ -1958,7 +1923,7 @@ function setupPostRecordConfig(config: PostRecordConfig & { data?: any; }) {
                 // Scoped: an unscoped hit here is what silently redirected a
                 // "src::<file>" reference to a same-named file's record in a
                 // different project, which the backend then rejected as missing.
-                let cached = getScopedUniqueId.bind(this)(scope, v);
+                let cached = getCachedUniqueId(this, scope, v);
                 if (cached) {
                     return cached;
                 }
@@ -2260,13 +2225,13 @@ export async function bulkPostRecords(params) {
         }
 
         if (record?.record_id) {
-            if (dropStaleUniqueIds.bind(this)(scope, record.record_id, record.unique_id)) {
+            if (dropCachedIdsOf(this, scope, record.record_id, record.unique_id)) {
                 uniqueIdsChanged = true;
             }
         }
 
         if (record?.unique_id) {
-            setScopedUniqueId.bind(this)(scope, record.unique_id, record.record_id);
+            setCachedUniqueId(this, scope, record.unique_id, record.record_id);
         }
     }
 
@@ -2459,10 +2424,10 @@ export async function postRecord(
     let uniqueIdScope = cacheScope.bind(this)((_config as any)?.service, (_config as any)?.owner);
     // The record's unique_id may have just changed or been removed: drop the old ones.
     let uniqueIdsDropped = record.record_id
-        ? dropStaleUniqueIds.bind(this)(uniqueIdScope, record.record_id, record.unique_id)
+        ? dropCachedIdsOf(this, uniqueIdScope, record.record_id, record.unique_id)
         : false;
     if (record.unique_id) {
-        setScopedUniqueId.bind(this)(uniqueIdScope, record.unique_id, record.record_id);
+        setCachedUniqueId(this, uniqueIdScope, record.unique_id, record.record_id);
     }
     if (record.unique_id || uniqueIdsDropped) {
         persistScopedUniqueIds.bind(this)(uniqueIdScope);
@@ -2788,7 +2753,7 @@ export async function deleteRecords(query: DelRecordQuery & { private_key?: stri
         let uniqueIdsDropped = false;
         for (let rec of result.list) {
             let rid = rec?.record_id || rec?.rec;
-            if (typeof rid === 'string' && dropStaleUniqueIds.bind(this)(q.scope, rid)) {
+            if (typeof rid === 'string' && dropCachedIdsOf(this, q.scope, rid)) {
                 uniqueIdsDropped = true;
             }
         }
