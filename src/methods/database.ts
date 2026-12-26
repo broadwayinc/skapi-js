@@ -2686,13 +2686,10 @@ export async function getUniqueId(
     );
 
     if (Array.isArray(res?.list)) {
-        for (let i in res.list) {
-            let item = res.list[i];
-            res.list[i] = {
-                unique_id: item.unq,
-                record_id: item.rec
-            };
-        }
+        // A new object: two identical calls at once share one answer, and each maps it.
+        res = Object.assign({}, res, {
+            list: res.list.map((item: any) => ({ unique_id: item.unq, record_id: item.rec }))
+        });
     }
 
     return res;

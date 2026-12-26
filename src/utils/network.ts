@@ -324,6 +324,8 @@ async function getEndpoint(dest: string, auth: boolean, stableGateway?: boolean)
     }
 }
 
+/** The list of places (see new_series) a request under way reads for. */
+const __pendingSeries = new WeakMap<Promise<any>, string[]>();
 const __pendingRequest: Record<string, Promise<any>> = {};
 
 // The jobs still waiting in requestQueue (not started), each with the reject of its
@@ -631,7 +633,10 @@ async function requestCoreOnce(
         return MD5.hash(requestFingerprint + '/' + service);
     })();
 
-    let { requestKey, requestKeyWithStartKey } = load_startKey_keys.bind(this)({
+    // The caller names the place itself; read before load_startKey_keys writes the list's place there.
+    let namedPlace = !fetchMore && !!data && typeof data === 'object' && !!(data as any).startKey && typeof (data as any).startKey === 'object';
+
+    let { requestKey, requestKeyWithStartKey, series } = load_startKey_keys.bind(this)({
         params: data,
         url,
         fetchMore,
@@ -649,6 +654,9 @@ async function requestCoreOnce(
     if (!options.fresh && typeof requestKeyWithStartKey === 'string' && __pendingRequest[requestKeyWithStartKey] instanceof Promise) {
         this.log('request:returning pending', requestKeyWithStartKey);
         let pending = __pendingRequest[requestKeyWithStartKey as string];
+        // It answers this caller too, so its list is the one this caller goes on with.
+        let shared = __pendingSeries.get(pending);
+        if (shared) this.__startKeyHistory[url][hashedParams] = shared;
         let share = pendingShare(pending);
         share.joined += 1;
         if (ctl) {
@@ -850,7 +858,10 @@ async function requestCoreOnce(
                 return;
             }
             let promise = _fetch.bind(this)(endpoint, opt, progress, 0, ctl);
-            if (dedupe) __pendingRequest[requestKeyWithStartKey as string] = promise;
+            if (dedupe) {
+                __pendingRequest[requestKeyWithStartKey as string] = promise;
+                __pendingSeries.set(promise, series);
+            }
             if (ctl) {
                 let share = pendingShare(promise);
                 share.drop = () => {
@@ -871,6 +882,8 @@ async function requestCoreOnce(
                     hashedParam: requestKey,
                     requestKeyWithStartKey,
                     url,
+                    series,
+                    named: namedPlace,
                     fetched: await promise
                 });
                 forget(promise);
@@ -927,7 +940,7 @@ function load_startKey_keys(option: {
     url: string;
     fetchMore: boolean;
     hashedParams: string;
-}): { requestKeyWithStartKey: string, requestKey: string | DatabaseResponse<any> } {
+}): { requestKeyWithStartKey: string, requestKey: string | DatabaseResponse<any>, series?: string[] } {
     let { params = {}, url, fetchMore = false, hashedParams } = option || {};
 
     if (params.startKey) {
@@ -964,16 +977,26 @@ function load_startKey_keys(option: {
                 }
             }
 
-            // delete start key lists
-            delete this.__startKeyHistory[url][hashedParams];
         }
 
-        return { requestKeyWithStartKey: hashedParams, requestKey: hashedParams };
+        // Not begun yet, only asked for: one list for both callers, whichever answer comes first.
+        // Replaced, the first caller's next page would have found an empty list and read page 1 again.
+        let open = this.__startKeyHistory?.[url]?.[hashedParams];
+        if (Array.isArray(open) && !open.length) {
+            return { requestKeyWithStartKey: hashedParams, requestKey: hashedParams, series: open };
+        }
+
+        // A new list: it replaces the one before it now, not when its first page arrives, so a
+        // page still on its way to the old list cannot leave its place in the new one.
+        return { requestKeyWithStartKey: hashedParams, requestKey: hashedParams, series: new_series.bind(this)(url, hashedParams) };
     }
 
-    if (!Array.isArray(this.__startKeyHistory?.[url]?.[hashedParams])) {
+    if (!Array.isArray(this.__startKeyHistory?.[url]?.[hashedParams]) || !this.__startKeyHistory[url][hashedParams].length) {
         // startkey does not exists
-        return { requestKeyWithStartKey: hashedParams, requestKey: hashedParams };
+        return {
+            requestKeyWithStartKey: hashedParams, requestKey: hashedParams,
+            series: this.__startKeyHistory?.[url]?.[hashedParams] || new_series.bind(this)(url, hashedParams)
+        };
     }
 
     // hashed params exists
@@ -1009,7 +1032,15 @@ function load_startKey_keys(option: {
     }
 
     // return hashedParams;
-    return { requestKeyWithStartKey, requestKey: hashedParams };
+    return { requestKeyWithStartKey, requestKey: hashedParams, series: list_of_startKeys };
+}
+
+/** The places of one list, page by page. Kept by the request that reads for it: see update_startKey_keys. */
+function new_series(url: string, hashedParams: string): string[] {
+    if (!this.__startKeyHistory.hasOwnProperty(url)) {
+        this.__startKeyHistory[url] = {};
+    }
+    return this.__startKeyHistory[url][hashedParams] = [];
 }
 
 /**
@@ -1266,10 +1297,13 @@ function _fetch(url: string, opt: any, progress?: ProgressCallback, attempt = 0,
 }
 
 function update_startKey_keys(option: Record<string, any>) {
-    let { hashedParam, requestKeyWithStartKey, url, fetched } = option;
+    let { hashedParam, requestKeyWithStartKey, url, fetched, series, named } = option;
 
     if (!fetched?.startKey) {
-        // no startkey no caching
+        // no startkey no caching, and no list to keep a place in (a post, a single answer)
+        if (series && !series.length && this.__startKeyHistory?.[url]?.[hashedParam] === series) {
+            delete this.__startKeyHistory[url][hashedParam];
+        }
         return fetched;
     }
 
@@ -1286,18 +1320,15 @@ function update_startKey_keys(option: Record<string, any>) {
     //     ...
     // }
 
-    if (!this.__startKeyHistory.hasOwnProperty(url)) {
-        // create url key to store startKey key list if it doesnt exists
-        this.__startKeyHistory[url] = {};
-    }
-
-    if (!this.__startKeyHistory[url].hasOwnProperty(hashedParam)) {
-        this.__startKeyHistory[url][hashedParam] = [];
+    // The same query was started over while this page was on its way: its place belongs to the
+    // list it was read for. Written into the new list, it made that list skip or repeat pages.
+    if (this.__startKeyHistory?.[url]?.[hashedParam] !== series) {
+        return Object.assign({ startKeyHistory: series.concat(fetched.startKey === 'end' ? 'end' : JSON.stringify(fetched.startKey)) }, fetched);
     }
 
     let startKey_string = fetched.startKey === 'end' ? 'end' : JSON.stringify(fetched.startKey);
-    if (!this.__startKeyHistory[url][hashedParam].includes(startKey_string)) {
-        this.__startKeyHistory[url][hashedParam].push(startKey_string);
+    if (!series.includes(startKey_string)) {
+        series.push(startKey_string);
     }
 
     // let hashedParamWithStartKey = hashedParam + MD5.hash(startKey_string);
@@ -1306,9 +1337,11 @@ function update_startKey_keys(option: Record<string, any>) {
         this.__cached_requests[url] = {};
     }
     // this.__cached_requests[url][hashedParamWithStartKey] = fetched;
-    this.__cached_requests[url][requestKeyWithStartKey] = fetched;
+    // Only a page fetchMore led to is ever read back. One asked for by its own startKey would stay for
+    // as long as the app runs: starting the list over does not reach it.
+    if (!named) this.__cached_requests[url][requestKeyWithStartKey] = fetched;
 
-    return Object.assign({ startKeyHistory: this.__startKeyHistory[url][hashedParam] }, fetched);
+    return Object.assign({ startKeyHistory: series }, fetched);
 }
 
 /**
