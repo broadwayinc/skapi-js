@@ -55,7 +55,7 @@ jobs:
     needs: build
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     environment: npm
     permissions:
       id-token: write
@@ -73,10 +73,16 @@ jobs:
         run: |
           case "$GITHUB_REF_NAME" in *-*) label=rc ;; *) label=latest ;; esac
           npm publish ./skapi-js-*.tgz --access public --tag "$label"
-      - name: jsDelivr serves the new version at once
-        continue-on-error: true
+      # npm takes minutes to show a new version. jsDelivr refreshed before that would keep the old one.
+      - name: Wait until npm shows it, then refresh jsDelivr
         run: |
+          version=${GITHUB_REF_NAME#v}
           case "$GITHUB_REF_NAME" in *-*) label=rc ;; *) label=latest ;; esac
+          for try in $(seq 80); do
+            curl -fsS "https://registry.npmjs.org/skapi-js/$label" 2>/dev/null | jq -e --arg v "$version" '.version == $v' >/dev/null && break
+            [ "$try" = 80 ] && { echo "::error::Published, but npm does not show $version after 20 minutes. Do not publish again."; exit 1; }
+            sleep 15
+          done
           for file in dist/skapi.js; do
             curl -fsS --retry 3 "https://purge.jsdelivr.net/npm/skapi-js@$label/$file"
           done
