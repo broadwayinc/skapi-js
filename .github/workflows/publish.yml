@@ -1,0 +1,82 @@
+# Publishes skapi-js to npm when a version tag (v1.2.3) is pushed. No npm token anywhere: npm trusts this file in
+# this repository (npmjs.com > skapi-js > Settings > Trusted publishing). Renaming this file or the environment
+# "npm" stops publishing until that form is changed too.
+# "Run workflow" by hand builds and checks only; it never publishes.
+name: Publish to npm
+
+on:
+  push:
+    tags: ['v[0-9]*']
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # Runs the code of other packages (build tools), so it has no right to publish.
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: The tag is the version in package.json, and is on main
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(node -p "require('./package.json').version")
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "::error::Tag $GITHUB_REF_NAME, but package.json says $version"; exit 1; }
+          git merge-base --is-ancestor HEAD origin/main || { echo "::error::This commit is not on main"; exit 1; }
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - run: npm run test:node-imports
+      - run: npm run test:records
+      - run: npm run test:unique-ids
+      - run: node tests/paging.cjs
+      - run: npm pack --ignore-scripts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: '*.tgz'
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - run: npm install -g npm@11.21.3 --ignore-scripts
+      - name: Publish (1.2.3 as latest, 1.2.3-rc.0 as rc)
+        run: |
+          case "$GITHUB_REF_NAME" in *-*) label=rc ;; *) label=latest ;; esac
+          npm publish ./skapi-js-*.tgz --access public --tag "$label"
+      - name: jsDelivr serves the new version at once
+        continue-on-error: true
+        run: |
+          case "$GITHUB_REF_NAME" in *-*) label=rc ;; *) label=latest ;; esac
+          for file in dist/skapi.js; do
+            curl -fsS --retry 3 "https://purge.jsdelivr.net/npm/skapi-js@$label/$file"
+          done
