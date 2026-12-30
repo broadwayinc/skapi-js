@@ -2436,6 +2436,17 @@ export async function postRecord(
     return record;
 }
 
+/** The backend counts records per access group as "grp_<two digits>" and "grp_pv" (private).
+ *  Returned as number_of_records_in_access_group_<name>; other keys give null. */
+function groupCountName(key: string): string | null {
+    if (!key.startsWith('grp_')) {
+        return null;
+    }
+    const names: { [k: string]: string } = { pv: 'private', '00': 'public', '01': 'authorized', '99': 'admin' };
+    const group = key.substring(4);
+    return `number_of_records_in_access_group_${names[group] || group}`;
+}
+
 export async function getTables(
     /** If null fetch all list of tables. */
     query: {
@@ -2459,29 +2470,17 @@ export async function getTables(
         'cnt_rec': 'number_of_records',
         'tbl': 'table',
         'srvc': 'service',
-        'grp_': 'number_of_records_in_access_group_'
+        'grp_': '' // see groupCountName
     };
 
     if (Array.isArray(res?.list)) {
         for (let t of res.list) {
             for (let k in convert) {
-                if(k === 'grp_') {
+                if (k === 'grp_') {
                     for (let gk in t) {
-                        if (gk.startsWith('grp_')) {
-                            let access_group = gk.substring(4);
-                            if(access_group === 'pv') {
-                                access_group = 'private';
-                            }
-                            else if(access_group === '00') {
-                                access_group = 'public';
-                            }
-                            else if(access_group === '01') {
-                                access_group = 'authorized';
-                            }
-                            else if(access_group === '99') {
-                                access_group = 'admin';
-                            }
-                            t[`number_of_records_in_access_group_${access_group}`] = t[gk];
+                        const name = groupCountName(gk);
+                        if (name) {
+                            t[name] = t[gk];
                             delete t[gk];
                         }
                     }
@@ -2653,10 +2652,20 @@ export async function getTags(
     if (Array.isArray(res?.list)) {
         res.list = res.list.map(item => {
             let tSplit = item.tag.split('/');
+            let groups: { [k: string]: number } = {};
+            for (let k in item) {
+                const name = groupCountName(k);
+                if (name) {
+                    groups[name] = item[k];
+                }
+            }
+            const counts = Object.values(groups);
             return {
                 table: decodeReservedDelimiters(tSplit[1]),
                 tag: decodeReservedDelimiters(tSplit[0]),
-                number_of_records: item.cnt_rec
+                // a backend without counts per access group sends the total only
+                number_of_records: counts.length ? counts.reduce((a, b) => a + b, 0) : item.cnt_rec,
+                ...groups
             };
         });
     }

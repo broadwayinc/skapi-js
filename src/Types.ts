@@ -997,7 +997,15 @@ export type Index = {
 export type Tag = {
     table: string;
     tag: string;
+    /** Records with this tag in the access groups you may read: the sum of the counts below. */
     number_of_records: number;
+    /** One count per access group that has records with this tag. */
+    number_of_records_in_access_group_public?: number;
+    number_of_records_in_access_group_authorized?: number;
+    number_of_records_in_access_group_admin?: number;
+    /** Your own private records. For the project owner: everyone's. */
+    number_of_records_in_access_group_private?: number;
+    [number_of_records_in_access_group_xx: string]: number | string | undefined; // for other access groups
 }
 
 export type UniqueId = {

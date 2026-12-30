@@ -2721,11 +2721,12 @@ export default class Skapi {
 	 *
 	 * Served to any caller that knows the project id, signed in or not.
 	 *
-	 * Lists the tags of the records whose access group the caller may read,
-	 * and `number_of_records` counts those records only: public for a caller
-	 * that is not signed in, up to the user's own access group for a signed
-	 * in user, every numbered group for an admin (90 to 99). Tags carried
-	 * only by private records are listed to the project owner alone.
+	 * Lists the tags of the records whose access group the caller may read:
+	 * public for a caller that is not signed in, up to the user's own access
+	 * group and the user's own private records for a signed in user, every
+	 * numbered group for an admin (90 to 99), every tag for the project
+	 * owner. Each tag has a count per access group, named as in getTables,
+	 * and `number_of_records` is their sum.
 	 * @param query Query object used to filter results.
 	 * @param fetchOptions Pagination and fetch behavior options.
 	 * @returns A promise that resolves to Promise<DatabaseResponse<Tag>>.
