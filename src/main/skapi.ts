@@ -2686,8 +2686,8 @@ export default class Skapi {
 	 * prefix ('>=') that lists every tag in that table, and neither one
 	 * returns every tag in the project, ordered by record count, descending.
 	 * `gte` / `>=` is a prefix search and `lte` / `<=` is a suffix search:
-	 * with `table` it finds the tags of that table that end with `tag`, and
-	 * with `tag` alone the tags that end with it in every table.
+	 * with `table` they look in that table, and with `tag` alone in every
+	 * table.
 	 *
 	 * Every combination:
 	 * - `getTags({})`: every tag in the project, ordered by record count,
@@ -2701,6 +2701,8 @@ export default class Skapi {
 	 *   tag in 't' starting with 'g'.
 	 * - `getTags({ table: 't', tag: 'g', condition: 'lte' })`: suffix, every
 	 *   tag in 't' ending with 'g'.
+	 * - `getTags({ tag: 'g', condition: 'gte' })` with no `table`: every tag
+	 *   starting with 'g', in every table.
 	 * - `getTags({ tag: 'g', condition: 'lte' })` with no `table`: every tag
 	 *   ending with 'g', in every table.
 	 * - `getTags({ condition: 'gte' })` with neither `table` nor `tag`: errors
