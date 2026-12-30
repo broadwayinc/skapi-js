@@ -981,9 +981,7 @@ export type Table = {
     [number_of_records_in_access_group_xx: string]: number | string | undefined; // for other access groups
 }
 
-export type Index = {
-    table: string;
-    index: string;
+export type IndexNumbers = {
     number_of_records: number;
     string_count: number;
     number_count: number;
@@ -992,6 +990,15 @@ export type Index = {
     total_bool: number;
     average_number: number;
     average_bool: number;
+}
+
+export type Index = IndexNumbers & {
+    table: string;
+    index: string;
+    /** The same numbers for each access group you may read that has records with this index:
+     *  'public', 'authorized', 'admin', 'private' (your own and those shared with you; for the
+     *  project owner everyone's), or the two digits of the group, such as '05'. */
+    access_groups?: { [access_group: string]: IndexNumbers };
 }
 
 export type Tag = {
@@ -1003,7 +1010,7 @@ export type Tag = {
     number_of_records_in_access_group_public?: number;
     number_of_records_in_access_group_authorized?: number;
     number_of_records_in_access_group_admin?: number;
-    /** Your own private records. For the project owner: everyone's. */
+    /** Your own private records and those shared with you. For the project owner: everyone's. */
     number_of_records_in_access_group_private?: number;
     [number_of_records_in_access_group_xx: string]: number | string | undefined; // for other access groups
 }

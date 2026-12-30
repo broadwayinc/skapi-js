@@ -2442,9 +2442,12 @@ function groupCountName(key: string): string | null {
     if (!key.startsWith('grp_')) {
         return null;
     }
+    return `number_of_records_in_access_group_${accessGroupName(key.substring(4))}`;
+}
+
+function accessGroupName(group: string): string {
     const names: { [k: string]: string } = { pv: 'private', '00': 'public', '01': 'authorized', '99': 'admin' };
-    const group = key.substring(4);
-    return `number_of_records_in_access_group_${names[group] || group}`;
+    return names[group] || group;
 }
 
 export async function getTables(
@@ -2610,9 +2613,22 @@ export async function getIndexes(
                 number_of_records: i.cnt_rec
             };
 
-            for (let k in convert) {
-                if (Object.prototype.hasOwnProperty.call(i, k)) {
-                    resolved[convert[k]] = i[k];
+            const numbers = (from: Record<string, any>, to: Record<string, any>) => {
+                for (let k in convert) {
+                    if (Object.prototype.hasOwnProperty.call(from, k)) {
+                        to[convert[k]] = from[k];
+                    }
+                }
+                return to;
+            };
+            numbers(i, resolved);
+
+            // The same numbers for each access group the caller may read. A backend from before
+            // counts per access group sends none.
+            if (i.grp) {
+                resolved.access_groups = {};
+                for (let g in i.grp) {
+                    resolved.access_groups[accessGroupName(g)] = numbers(i.grp[g], { number_of_records: i.grp[g].cnt_rec });
                 }
             }
 

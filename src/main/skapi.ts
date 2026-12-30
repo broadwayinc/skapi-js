@@ -2636,14 +2636,11 @@ export default class Skapi {
 	 *
 	 * Served to any caller that knows the project id, signed in or not.
 	 *
-	 * The listing is NOT filtered by access group, for any caller. A stored
-	 * index row is keyed by table and index name with the access group left
-	 * out of the key, so one row aggregates every group: `number_of_records`,
-	 * `total_number`, `average_number` and the rest span the whole table,
-	 * private and admin records included. Anyone who gets past the sign in
-	 * check therefore reads the project's entire index vocabulary. The
-	 * records behind it stay gated, but an index name is visible to every
-	 * signed in user.
+	 * Counts the records the caller may read, and lists the index names those
+	 * have: public for a caller that is not signed in, up to the user's own
+	 * access group and the private records the user may read for a signed in
+	 * user, every numbered group for an admin (90 to 99), every record for the
+	 * project owner. `access_groups` has the same numbers for each group.
 	 * @param query Query object used to filter results.
 	 * @param fetchOptions Pagination and fetch behavior options.
 	 * @returns A promise that resolves to Promise<DatabaseResponse<Index>>.
@@ -2723,7 +2720,7 @@ export default class Skapi {
 	 *
 	 * Lists the tags of the records whose access group the caller may read:
 	 * public for a caller that is not signed in, up to the user's own access
-	 * group and the user's own private records for a signed in user, every
+	 * group and the private records the user may read for a signed in user, every
 	 * numbered group for an admin (90 to 99), every tag for the project
 	 * owner. Each tag has a count per access group, named as in getTables,
 	 * and `number_of_records` is their sum.
