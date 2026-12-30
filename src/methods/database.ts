@@ -2504,9 +2504,9 @@ export async function getTables(
 }
 
 export async function getIndexes(
-    query: {
-        /** Table name */
-        table: string;
+    query?: {
+        /** Table name. Omitted: the indexes of every table. */
+        table?: string;
         /** Index name. When period is at the end of name, querys nested index keys. */
         index?: string;
         /** Queries order by */
@@ -2521,10 +2521,6 @@ export async function getIndexes(
     },
     fetchOptions?: FetchOptions
 ): Promise<DatabaseResponse<Index>> {
-    if (!query?.table) {
-        throw new SkapiError('"table" is required.', { code: 'INVALID_PARAMETER' });
-    }
-
     let p:any = validator.Params(
         query || {},
         {
@@ -2565,9 +2561,13 @@ export async function getIndexes(
                 },
                 condition: ['gt', 'gte', 'lt', 'lte', '>', '>=', '<', '<=', '=', 'eq', '!=', 'ne']
             }
-        },
-        ['table']
+        }
     );
+
+    if (!p.table) {
+        // every table
+        delete p.table;
+    }
 
     if (p.hasOwnProperty('order')) {
         if (!p.order?.by) {

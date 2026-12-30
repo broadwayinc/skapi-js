@@ -2605,8 +2605,14 @@ export default class Skapi {
 	 * 'starts with' does: `index: 'Band.'` with `value: 'ers'` and `<=` finds
 	 * Band.Members, Band.Members.name and Band.Singers.
 	 *
-	 * Every combination (`table` is required, so there is no no-argument
-	 * form):
+	 * Without `table` the indexes of every table are searched, in the same
+	 * ways. An index of the same name in two tables is two entries, each with
+	 * its own `table` and numbers.
+	 *
+	 * Every combination:
+	 * - `getIndexes()`: every index of every table, by table and name.
+	 * - `getIndexes({ index: 'Band' })`: the index 'Band' of each table that has
+	 *   one. The forms below work without `table` as well.
 	 * - `getIndexes({ table: 't' })`: every index of table 't'.
 	 * - `getIndexes({ table: 't', index: 'Band' })`: exact match on the index
 	 *   'Band'.
@@ -2623,7 +2629,6 @@ export default class Skapi {
 	 * - `getIndexes({ table: 't', order: { by: 'total_number' } })`: the whole
 	 *   partition, ordered by that attribute.
 	 * - `order.condition` without `order.value`: errors.
-	 * - no `table`: errors with '"table" is required.'
 	 *
 	 * When you are looking for an index rather than listing them all, use the
 	 * prefix form (no `index`, or a name ending in '.') the way `gte` explores
@@ -2647,9 +2652,9 @@ export default class Skapi {
 	 */
 	@formHandler()
 	getIndexes(
-		query: {
-			/** Table name */
-			table: string;
+		query?: {
+			/** Table name. Omitted: the indexes of every table. */
+			table?: string;
 			/** Index name. When period is at the end of name, querys nested index keys. */
 			index?: string;
 			/** Queries order by */
