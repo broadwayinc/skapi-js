@@ -974,6 +974,9 @@ export type Table = {
     table: string;
     number_of_records: string;
     size: number;
+    /** When a record in the table was last added, edited, moved to another access group or deleted: 13 digit
+     *  timestamp. Missing for a table that has not changed since 2026-12-31. */
+    last_updated?: number;
     number_of_records_in_access_group_public?: number;
     number_of_records_in_access_group_private?: number;
     number_of_records_in_access_group_authorized?: number;

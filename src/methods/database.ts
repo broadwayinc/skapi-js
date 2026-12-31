@@ -2639,6 +2639,8 @@ export async function getIndexes(
     return res;
 }
 
+/** The tags of a table, or of the project. Without `table` and `tag`: every tag, the most used first, or the least used
+ *  first with `ascending: true` in fetchOptions. */
 export async function getTags(
     query?: {
         /** Table name */
