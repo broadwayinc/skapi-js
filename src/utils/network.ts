@@ -326,7 +326,17 @@ async function getEndpoint(dest: string, auth: boolean, stableGateway?: boolean)
 
 /** The list of places (see new_series) a request under way reads for. */
 const __pendingSeries = new WeakMap<Promise<any>, string[]>();
-const __pendingRequest: Record<string, Promise<any>> = {};
+/**
+ * Requests under way, which an identical one joins instead of being sent again. Kept per Skapi
+ * instance: the key of a request does not say who asks, and a server program holds one instance
+ * for each of its users.
+ */
+const __pendingRequests = new WeakMap<object, Record<string, Promise<any>>>();
+function pendingRequestsOf(instance: object): Record<string, Promise<any>> {
+    let own = __pendingRequests.get(instance);
+    if (!own) __pendingRequests.set(instance, own = {});
+    return own;
+}
 
 // The jobs still waiting in requestQueue (not started), each with the reject of its
 // request() promise. Qpass.terminate() empties its list without running or settling the jobs,
@@ -651,6 +661,7 @@ async function requestCoreOnce(
     this.log('requestKey', requestKeyWithStartKey);
 
     // prevent duplicate request
+    let __pendingRequest = pendingRequestsOf(this);
     if (!options.fresh && typeof requestKeyWithStartKey === 'string' && __pendingRequest[requestKeyWithStartKey] instanceof Promise) {
         this.log('request:returning pending', requestKeyWithStartKey);
         let pending = __pendingRequest[requestKeyWithStartKey as string];
@@ -1722,7 +1733,8 @@ export async function uploadFiles(
     return { completed, failed, errors, bin_endpoints };
 }
 
-const pendPromise: Record<string, Promise<any> | null> = {};
+/** Calls that run once at a time. Per instance, for the reason __pendingRequests is. */
+const pendPromises = new WeakMap<object, Record<string, Promise<any> | null>>();
 
 export function formHandler(options?: { preventMultipleCalls: boolean; }) {
     let { preventMultipleCalls = false } = options || {};
@@ -1867,6 +1879,8 @@ export function formHandler(options?: { preventMultipleCalls: boolean; }) {
             };
 
             if (preventMultipleCalls) {
+                let pendPromise = pendPromises.get(this);
+                if (!pendPromise) pendPromises.set(this, pendPromise = {});
                 let pendingKey = `${propertyKey}:${this?.__public_identifier || ''}:${this?.service || ''}:${this?.owner || ''}`;
 
                 if (!pendPromise?.[pendingKey]) {

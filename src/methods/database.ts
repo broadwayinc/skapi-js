@@ -25,7 +25,8 @@ import { checkAdmin } from './user';
 import { authentication } from './user';
 import { accessGroup, decodeReservedDelimiters, indexValue, recordIdOrUniqueId, validateCustomIndexName, validateTableName, validateTag, validateStringByPolicy, indexRange, isNestIndexName, validateNestIndexSegment } from './param_restrictions';
 
-const pendingPrivateAccessKeyRequest: Record<string, Promise<string>> = {};
+/** Per instance, like the requests under way in utils/network.ts: a key is for the user who asked for it. */
+const pendingPrivateAccessKeyRequests = new WeakMap<object, Record<string, Promise<string>>>();
 
 /**
  * How long a private record file stays available locally: ONE WEEK.
@@ -2937,6 +2938,10 @@ export function requestPrivateRecordAccessKey(params: { record_id: string, refer
         return Promise.resolve(cachedKey);
     }
 
+    let pendingPrivateAccessKeyRequest = pendingPrivateAccessKeyRequests.get(this);
+    if (!pendingPrivateAccessKeyRequest) {
+        pendingPrivateAccessKeyRequests.set(this, pendingPrivateAccessKeyRequest = {});
+    }
     if (pendingPrivateAccessKeyRequest[record_id]) {
         return pendingPrivateAccessKeyRequest[record_id];
     }

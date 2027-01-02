@@ -63,6 +63,13 @@ const tests = {
         assert.deepStrictEqual([a.list, b.list], [['item0'], ['item0']]);
         assert.deepStrictEqual((await get(c, { limit: 1, fetchMore: true })).list, ['item1']);
     },
+    async 'a request under way is shared within one instance only'() {
+        const a = client(), b = client(), get = query(); sent.length = 0; delays = [40, 40, 40];
+        const first = get(a, { limit: 1, fetchMore: false }); await wait(10);
+        const same = get(a, { limit: 1, fetchMore: false }), other = get(b, { limit: 1, fetchMore: false });
+        await Promise.all([first, same, other]); delays = [];
+        assert.strictEqual(sent.length, 2, 'requests sent: ' + sent.length);
+    },
     async 'a list started over is whole, however late the old one answers'() {
         for (const late of [1, 15, 40]) {
             const c = client(), get = query(); delays = [];
